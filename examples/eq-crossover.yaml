@@ -1,0 +1,679 @@
+# Two-way active speaker cabinet: the tweeter on the left output, the mid on the right. The substitutions are the
+# settings the speaker starts with. A board file includes this file; crossover.md describes the filters, their entities
+# and the scripts.
+
+substitutions:
+  # Amplifier
+  mixer_mode: mono                  # one cabinet plays both channels; left or right for a stereo pair of cabinets
+  volume_max: "0"                   # dB
+  volume_min: "-60"                 # dB
+
+  # Crossover
+  tweeter_channel: left             # the output that drives the tweeter: left or right
+  crossover_frequency: "2500"       # Hz
+  tweeter_min_frequency: "1800"     # Hz; the lowest crossover frequency, from the tweeter's datasheet
+  crossover_filters:                # the first one is the filter the speaker starts with
+    - linkwitz_riley_4
+    - linkwitz_riley_2
+    - butterworth_2
+    - butterworth_4
+
+  # Drivers
+  tweeter_gain: "-3"                # dB
+  mid_gain: "0"                     # dB
+  tweeter_invert: "false"
+  mid_invert: "false"
+
+  # Speaker compensation: each of these starts off, with the values below for when it is turned on
+  tweeter_delay: "10"               # mm
+  mid_delay: "10"                   # mm
+  subsonic_frequency: "40"          # Hz
+  linkwitz_f0: "80"                 # Hz; the box resonance and its Q, both measured
+  linkwitz_q0: "0.707"
+  linkwitz_fp: "50"                 # Hz; the resonance and the Q the box is made to act as
+  linkwitz_qp: "0.5"
+  # These are off at 0
+  baffle_width: "0"                 # cm
+  baffle_placement: Freestanding    # Freestanding, Near Wall or Corner
+  tweeter_notch_frequency: "8000"   # Hz
+  tweeter_notch_gain: "0"           # dB, 0 or less
+  tweeter_notch_q: "5"
+  air_gain: "0"                     # dB
+
+  # Volume
+  loudness: "OFF"
+  loudness_reference: "0"           # dB
+  headroom_compensation: "OFF"
+
+  # Parametric EQ: how each of the 6 bands of a driver starts, at 0 dB
+  peq_types: [peaking, low_shelf, high_shelf]
+  peq_frequency: "1000"             # Hz
+  peq_q: "1"
+
+  # Worked out from tweeter_channel
+  mid_channel: ${'right' if tweeter_channel == 'left' else 'left'}
+  left_driver: ${'tweeter' if tweeter_channel == 'left' else 'mid'}
+  right_driver: ${'mid' if tweeter_channel == 'left' else 'tweeter'}
+
+# What the 12 bands of the parametric EQ share. `<<: *peq_gain` in a band below stands for the keys of &peq_gain here.
+.peq_bands:
+  - &peq_start
+    filter_type: ${peq_types}
+    frequency: ${peq_frequency}Hz
+    gain: 0dB
+    q_factor: ${peq_q}
+  - &peq_reset
+    filter_type: ${peq_types[0]}
+    frequency: ${peq_frequency}Hz
+    gain: 0dB
+    q_factor: ${peq_q}
+  - &peq_frequency {min_value: 20Hz, max_value: 20kHz, step: 1Hz, mode: box}
+  - &peq_gain {min_value: -15dB, max_value: 15dB, step: 0.5dB}
+  - &peq_q {min_value: 0.1, max_value: 10, step: 0.05}
+
+audio_dac:
+  - platform: tas58xx
+    id: external_dac
+    model: ${amplifier}
+    enable_pin: ${enable_pin}
+    analog_gain: ${analog_gain}
+    mixer_mode: ${mixer_mode}
+    volume_max_db: ${volume_max}dB
+    volume_min_db: ${volume_min}dB
+    update_interval: 5s
+    dsp_filters:
+      # The speaker itself: these filters stay on when the EQ switch is off
+      always_on:
+        # The crossover: one frequency number and one filter select set both sides
+        - id: tweeter_high_pass
+          channel: ${tweeter_channel}
+          filter_type: high_pass
+          controls:
+            frequency: ${crossover_frequency}Hz
+            alignment: ${crossover_filters}
+        - id: mid_low_pass
+          channel: ${mid_channel}
+          filter_type: low_pass
+          controls:
+            frequency: ${crossover_frequency}Hz
+            alignment: ${crossover_filters}
+        # The level and polarity of each driver; the gain is set by the script apply_driver_gains
+        - id: tweeter_level
+          channel: ${tweeter_channel}
+          filter_type: gain
+          controls:
+            gain: ${tweeter_gain}dB
+            invert: ${tweeter_invert}
+        - id: mid_level
+          channel: ${mid_channel}
+          filter_type: gain
+          controls:
+            gain: ${mid_gain}dB
+            invert: ${mid_invert}
+        # A delay for the driver whose sound arrives first
+        - id: tweeter_delay
+          channel: ${tweeter_channel}
+          controls:
+            filter_type: [flat, all_pass_first_order]
+            distance: ${tweeter_delay}mm
+        - id: mid_delay
+          channel: ${mid_channel}
+          controls:
+            filter_type: [flat, all_pass_first_order]
+            distance: ${mid_delay}mm
+        # Protects the mid below the lowest frequency its box can play
+        - id: mid_subsonic
+          channel: ${mid_channel}
+          alignment: butterworth_2
+          controls:
+            filter_type: [flat, high_pass]
+            frequency: ${subsonic_frequency}Hz
+        # Makes a sealed box act as one with a lower resonance
+        - id: mid_linkwitz
+          channel: ${mid_channel}
+          controls:
+            filter_type: [flat, linkwitz_transform]
+            frequency: ${linkwitz_f0}Hz
+            q_factor: ${linkwitz_q0}
+            target_frequency: ${linkwitz_fp}Hz
+            target_q_factor: ${linkwitz_qp}
+        # The bass that a narrow front baffle loses; set by the script apply_baffle_step
+        - id: mid_baffle_step
+          channel: ${mid_channel}
+          filter_type: low_shelf
+          controls:
+            frequency: 500Hz
+            gain: 0dB
+        # Takes down the breakup peak of a metal dome tweeter
+        - id: tweeter_notch
+          channel: ${tweeter_channel}
+          filter_type: peaking
+          controls:
+            frequency: ${tweeter_notch_frequency}Hz
+            gain: ${tweeter_notch_gain}dB
+            q_factor: ${tweeter_notch_q}
+      # The sound to taste: the EQ switch turns these off, and the PEQ bands with them
+      while_eq_on:
+        - id: tweeter_air
+          channel: ${tweeter_channel}
+          filter_type: high_shelf
+          frequency: 10kHz
+          controls:
+            gain: ${air_gain}dB
+        # The two shelves of the loudness; set by the script apply_loudness
+        - id: mid_loudness
+          channel: ${mid_channel}
+          filter_type: low_shelf
+          frequency: 200Hz
+          controls:
+            gain: 0dB
+        - id: tweeter_loudness
+          channel: ${tweeter_channel}
+          filter_type: high_shelf
+          frequency: 4kHz
+          controls:
+            gain: 0dB
+        # The parametric EQ, 6 bands for each driver
+        - {id: tweeter_peq_1, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: tweeter_peq_2, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: tweeter_peq_3, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: tweeter_peq_4, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: tweeter_peq_5, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: tweeter_peq_6, channel: "${tweeter_channel}", controls: *peq_start}
+        - {id: mid_peq_1, channel: "${mid_channel}", controls: *peq_start}
+        - {id: mid_peq_2, channel: "${mid_channel}", controls: *peq_start}
+        - {id: mid_peq_3, channel: "${mid_channel}", controls: *peq_start}
+        - {id: mid_peq_4, channel: "${mid_channel}", controls: *peq_start}
+        - {id: mid_peq_5, channel: "${mid_channel}", controls: *peq_start}
+        - {id: mid_peq_6, channel: "${mid_channel}", controls: *peq_start}
+
+number:
+  - platform: tas58xx
+    frequency_controls:
+      - name: Crossover Frequency
+        id: crossover_frequency
+        adjustable_filter_id: [tweeter_high_pass, mid_low_pass]
+        min_value: ${tweeter_min_frequency}Hz
+        max_value: 8kHz
+        step: 10Hz
+      - name: Subsonic Frequency
+        id: subsonic_frequency
+        adjustable_filter_id: mid_subsonic
+        min_value: 10Hz
+        max_value: 100Hz
+        step: 1Hz
+      - name: Tweeter Notch Frequency
+        id: tweeter_notch_frequency
+        adjustable_filter_id: tweeter_notch
+        min_value: 1kHz
+        max_value: 20kHz
+        step: 10Hz
+      - name: Linkwitz Box f0
+        id: linkwitz_f0
+        adjustable_filter_id: mid_linkwitz
+        min_value: 15Hz
+        max_value: 200Hz
+        step: 1Hz
+      - {<<: *peq_frequency, name: Tweeter PEQ 1 Frequency, id: tweeter_peq_1_frequency, adjustable_filter_id: tweeter_peq_1}
+      - {<<: *peq_frequency, name: Tweeter PEQ 2 Frequency, id: tweeter_peq_2_frequency, adjustable_filter_id: tweeter_peq_2}
+      - {<<: *peq_frequency, name: Tweeter PEQ 3 Frequency, id: tweeter_peq_3_frequency, adjustable_filter_id: tweeter_peq_3}
+      - {<<: *peq_frequency, name: Tweeter PEQ 4 Frequency, id: tweeter_peq_4_frequency, adjustable_filter_id: tweeter_peq_4}
+      - {<<: *peq_frequency, name: Tweeter PEQ 5 Frequency, id: tweeter_peq_5_frequency, adjustable_filter_id: tweeter_peq_5}
+      - {<<: *peq_frequency, name: Tweeter PEQ 6 Frequency, id: tweeter_peq_6_frequency, adjustable_filter_id: tweeter_peq_6}
+      - {<<: *peq_frequency, name: Mid PEQ 1 Frequency, id: mid_peq_1_frequency, adjustable_filter_id: mid_peq_1}
+      - {<<: *peq_frequency, name: Mid PEQ 2 Frequency, id: mid_peq_2_frequency, adjustable_filter_id: mid_peq_2}
+      - {<<: *peq_frequency, name: Mid PEQ 3 Frequency, id: mid_peq_3_frequency, adjustable_filter_id: mid_peq_3}
+      - {<<: *peq_frequency, name: Mid PEQ 4 Frequency, id: mid_peq_4_frequency, adjustable_filter_id: mid_peq_4}
+      - {<<: *peq_frequency, name: Mid PEQ 5 Frequency, id: mid_peq_5_frequency, adjustable_filter_id: mid_peq_5}
+      - {<<: *peq_frequency, name: Mid PEQ 6 Frequency, id: mid_peq_6_frequency, adjustable_filter_id: mid_peq_6}
+    gain_controls:
+      - name: Tweeter Notch Gain
+        id: tweeter_notch_gain
+        adjustable_filter_id: tweeter_notch
+        min_value: -24dB
+        max_value: 0dB
+        step: 0.5dB
+      - name: Air Shelf Gain
+        id: air_gain
+        adjustable_filter_id: tweeter_air
+        min_value: -6dB
+        max_value: 6dB
+        step: 0.5dB
+      - {<<: *peq_gain, name: Tweeter PEQ 1 Gain, id: tweeter_peq_1_gain, adjustable_filter_id: tweeter_peq_1}
+      - {<<: *peq_gain, name: Tweeter PEQ 2 Gain, id: tweeter_peq_2_gain, adjustable_filter_id: tweeter_peq_2}
+      - {<<: *peq_gain, name: Tweeter PEQ 3 Gain, id: tweeter_peq_3_gain, adjustable_filter_id: tweeter_peq_3}
+      - {<<: *peq_gain, name: Tweeter PEQ 4 Gain, id: tweeter_peq_4_gain, adjustable_filter_id: tweeter_peq_4}
+      - {<<: *peq_gain, name: Tweeter PEQ 5 Gain, id: tweeter_peq_5_gain, adjustable_filter_id: tweeter_peq_5}
+      - {<<: *peq_gain, name: Tweeter PEQ 6 Gain, id: tweeter_peq_6_gain, adjustable_filter_id: tweeter_peq_6}
+      - {<<: *peq_gain, name: Mid PEQ 1 Gain, id: mid_peq_1_gain, adjustable_filter_id: mid_peq_1}
+      - {<<: *peq_gain, name: Mid PEQ 2 Gain, id: mid_peq_2_gain, adjustable_filter_id: mid_peq_2}
+      - {<<: *peq_gain, name: Mid PEQ 3 Gain, id: mid_peq_3_gain, adjustable_filter_id: mid_peq_3}
+      - {<<: *peq_gain, name: Mid PEQ 4 Gain, id: mid_peq_4_gain, adjustable_filter_id: mid_peq_4}
+      - {<<: *peq_gain, name: Mid PEQ 5 Gain, id: mid_peq_5_gain, adjustable_filter_id: mid_peq_5}
+      - {<<: *peq_gain, name: Mid PEQ 6 Gain, id: mid_peq_6_gain, adjustable_filter_id: mid_peq_6}
+    q_factor_controls:
+      - name: Tweeter Notch Q
+        id: tweeter_notch_q
+        adjustable_filter_id: tweeter_notch
+        min_value: 0.5
+        max_value: 20
+        step: 0.1
+      - name: Linkwitz Box Q0
+        id: linkwitz_q0
+        adjustable_filter_id: mid_linkwitz
+        min_value: 0.3
+        max_value: 2
+        step: 0.01
+      - {<<: *peq_q, name: Tweeter PEQ 1 Q, id: tweeter_peq_1_q, adjustable_filter_id: tweeter_peq_1}
+      - {<<: *peq_q, name: Tweeter PEQ 2 Q, id: tweeter_peq_2_q, adjustable_filter_id: tweeter_peq_2}
+      - {<<: *peq_q, name: Tweeter PEQ 3 Q, id: tweeter_peq_3_q, adjustable_filter_id: tweeter_peq_3}
+      - {<<: *peq_q, name: Tweeter PEQ 4 Q, id: tweeter_peq_4_q, adjustable_filter_id: tweeter_peq_4}
+      - {<<: *peq_q, name: Tweeter PEQ 5 Q, id: tweeter_peq_5_q, adjustable_filter_id: tweeter_peq_5}
+      - {<<: *peq_q, name: Tweeter PEQ 6 Q, id: tweeter_peq_6_q, adjustable_filter_id: tweeter_peq_6}
+      - {<<: *peq_q, name: Mid PEQ 1 Q, id: mid_peq_1_q, adjustable_filter_id: mid_peq_1}
+      - {<<: *peq_q, name: Mid PEQ 2 Q, id: mid_peq_2_q, adjustable_filter_id: mid_peq_2}
+      - {<<: *peq_q, name: Mid PEQ 3 Q, id: mid_peq_3_q, adjustable_filter_id: mid_peq_3}
+      - {<<: *peq_q, name: Mid PEQ 4 Q, id: mid_peq_4_q, adjustable_filter_id: mid_peq_4}
+      - {<<: *peq_q, name: Mid PEQ 5 Q, id: mid_peq_5_q, adjustable_filter_id: mid_peq_5}
+      - {<<: *peq_q, name: Mid PEQ 6 Q, id: mid_peq_6_q, adjustable_filter_id: mid_peq_6}
+    distance_controls:
+      - name: Tweeter Delay Distance
+        id: tweeter_delay_distance
+        adjustable_filter_id: tweeter_delay
+        min_value: 5.5mm
+        max_value: 50mm
+        step: 0.5mm
+      - name: Mid Delay Distance
+        id: mid_delay_distance
+        adjustable_filter_id: mid_delay
+        min_value: 5.5mm
+        max_value: 50mm
+        step: 0.5mm
+    target_frequency_controls:
+      - name: Linkwitz Target fp
+        id: linkwitz_fp
+        adjustable_filter_id: mid_linkwitz
+        min_value: 15Hz
+        max_value: 200Hz
+        step: 1Hz
+    target_q_factor_controls:
+      - name: Linkwitz Target Qp
+        id: linkwitz_qp
+        adjustable_filter_id: mid_linkwitz
+        min_value: 0.3
+        max_value: 2
+        step: 0.01
+    left_channel_volume:
+      name: ${left_driver | capitalize} Volume
+    right_channel_volume:
+      name: ${right_driver | capitalize} Volume
+
+  # The settings behind the scripts below
+  - platform: template
+    name: Tweeter Gain
+    id: tweeter_gain
+    unit_of_measurement: dB
+    min_value: -24
+    max_value: 6
+    step: 0.5
+    initial_value: ${tweeter_gain}
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: apply_driver_gains
+  - platform: template
+    name: Mid Gain
+    id: mid_gain
+    unit_of_measurement: dB
+    min_value: -24
+    max_value: 6
+    step: 0.5
+    initial_value: ${mid_gain}
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: apply_driver_gains
+  - platform: template
+    name: Baffle Width
+    id: baffle_width
+    unit_of_measurement: cm
+    min_value: 0
+    max_value: 50
+    step: 1
+    initial_value: ${baffle_width}
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: apply_baffle_step
+  - platform: template
+    name: Loudness Reference
+    id: loudness_reference
+    unit_of_measurement: dB
+    min_value: -60
+    max_value: 0
+    step: 1
+    initial_value: ${loudness_reference}
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: apply_loudness
+
+select:
+  - platform: tas58xx
+    mixer_mode:
+      name: Mixer Mode
+    alignment_controls:
+      - name: Crossover Filter
+        id: crossover_filter
+        adjustable_filter_id: [tweeter_high_pass, mid_low_pass]
+    filter_type_controls:
+      - {name: Tweeter PEQ 1 Type, id: tweeter_peq_1_type, adjustable_filter_id: tweeter_peq_1}
+      - {name: Tweeter PEQ 2 Type, id: tweeter_peq_2_type, adjustable_filter_id: tweeter_peq_2}
+      - {name: Tweeter PEQ 3 Type, id: tweeter_peq_3_type, adjustable_filter_id: tweeter_peq_3}
+      - {name: Tweeter PEQ 4 Type, id: tweeter_peq_4_type, adjustable_filter_id: tweeter_peq_4}
+      - {name: Tweeter PEQ 5 Type, id: tweeter_peq_5_type, adjustable_filter_id: tweeter_peq_5}
+      - {name: Tweeter PEQ 6 Type, id: tweeter_peq_6_type, adjustable_filter_id: tweeter_peq_6}
+      - {name: Mid PEQ 1 Type, id: mid_peq_1_type, adjustable_filter_id: mid_peq_1}
+      - {name: Mid PEQ 2 Type, id: mid_peq_2_type, adjustable_filter_id: mid_peq_2}
+      - {name: Mid PEQ 3 Type, id: mid_peq_3_type, adjustable_filter_id: mid_peq_3}
+      - {name: Mid PEQ 4 Type, id: mid_peq_4_type, adjustable_filter_id: mid_peq_4}
+      - {name: Mid PEQ 5 Type, id: mid_peq_5_type, adjustable_filter_id: mid_peq_5}
+      - {name: Mid PEQ 6 Type, id: mid_peq_6_type, adjustable_filter_id: mid_peq_6}
+
+  - platform: template
+    name: Baffle Placement
+    id: baffle_placement
+    options: [Freestanding, Near Wall, Corner]
+    initial_option: ${baffle_placement}
+    restore_value: true
+    optimistic: true
+    on_value:
+      - script.execute: apply_baffle_step
+
+switch:
+  - platform: tas58xx
+    activate:
+      name: Enable DAC
+      id: enable_dac
+    eq_mode:
+      name: EQ
+    invert_controls:
+      - name: Tweeter Invert Polarity
+        id: tweeter_invert
+        adjustable_filter_id: tweeter_level
+      - name: Mid Invert Polarity
+        id: mid_invert
+        adjustable_filter_id: mid_level
+    filter_type_controls:
+      - name: Tweeter Delay
+        id: tweeter_delay_switch
+        adjustable_filter_id: tweeter_delay
+      - name: Mid Delay
+        id: mid_delay_switch
+        adjustable_filter_id: mid_delay
+      - name: Subsonic Filter
+        id: subsonic_filter
+        adjustable_filter_id: mid_subsonic
+      - name: Linkwitz Transform
+        id: linkwitz_transform
+        adjustable_filter_id: mid_linkwitz
+    left_channel_silence:
+      name: Mute ${left_driver | capitalize}
+    right_channel_silence:
+      name: Mute ${right_driver | capitalize}
+
+  - platform: template
+    name: Headroom Compensation
+    id: headroom_compensation
+    restore_mode: RESTORE_DEFAULT_${headroom_compensation}
+    optimistic: true
+    on_state:
+      - script.execute: apply_driver_gains
+  - platform: template
+    name: Loudness
+    id: loudness
+    restore_mode: RESTORE_DEFAULT_${loudness}
+    optimistic: true
+    on_state:
+      - script.execute: apply_loudness
+
+sensor:
+  - platform: tas58xx
+    left_peak_gain:
+      name: ${left_driver | capitalize} Peak Gain
+      id: ${left_driver}_peak_gain
+      on_value:
+        - script.execute: follow_peak_gain
+    right_peak_gain:
+      name: ${right_driver | capitalize} Peak Gain
+      id: ${right_driver}_peak_gain
+      on_value:
+        - script.execute: follow_peak_gain
+
+binary_sensor:
+  - platform: tas58xx
+    have_fault:
+      name: Any Faults
+    left_channel_over_current:
+      name: ${left_driver | capitalize} Over Current
+    right_channel_over_current:
+      name: ${right_driver | capitalize} Over Current
+    over_temp_warning:
+      name: Over Temperature Warning
+    bq_write_failed:
+      name: BQ Write Failed
+
+script:
+  # Each driver's gain, less the highest level its other filters reach above 0 dB with the headroom compensation on.
+  # That level is the peak gain with the driver at 0 dB; only the last gain set here is written to the amplifier.
+  - id: apply_driver_gains
+    then:
+      - lambda: |-
+          const auto apply = [](tas58xx::AdjustableFilter *level, const number::Number *gain,
+                                const sensor::Sensor *peak) {
+            float gain_db = gain->state;
+            if (id(headroom_compensation)->state && level->apply({.gain_db = 0.0f}))
+              gain_db -= peak->state;
+            level->apply({.gain_db = std::max(gain_db, -24.0f)});
+          };
+          apply(id(tweeter_level), id(tweeter_gain), id(tweeter_peak_gain));
+          apply(id(mid_level), id(mid_gain), id(mid_peak_gain));
+  # A peak gain that another filter moved; one that apply_driver_gains moves itself is left out
+  - id: follow_peak_gain
+    then:
+      - if:
+          condition:
+            and:
+              - switch.is_on: headroom_compensation
+              - not:
+                  script.is_running: apply_driver_gains
+          then:
+            - script.execute: apply_driver_gains
+
+  # A baffle loses bass below 343 m/s / (pi x its width): 6 dB freestanding, 3 dB near a wall, nothing in a corner
+  - id: apply_baffle_step
+    then:
+      - tas58xx.set_filter:
+          id: mid_baffle_step
+          frequency: !lambda |-
+            return 343.0f / (std::numbers::pi_v<float> * clamp(id(baffle_width)->state, 5.0f, 50.0f) / 100.0f);
+          gain: !lambda |-
+            if (id(baffle_width)->state == 0.0f || id(baffle_placement)->current_option() == "Corner")
+              return 0.0f;
+            return id(baffle_placement)->current_option() == "Freestanding" ? 6.0f : 3.0f;
+
+  # Below the reference volume the bass and treble rise with each dB, up to +6 dB and +4 dB at 30 dB below it
+  - id: apply_loudness
+    then:
+      - lambda: |-
+          float amount = 0.0f;
+          if (id(loudness)->state) {
+            const float volume_db = ${volume_min} + id(external_dac)->volume() * (${volume_max} - ${volume_min});
+            amount = clamp((id(loudness_reference)->state - volume_db) / 30.0f, 0.0f, 1.0f);
+          }
+          id(mid_loudness)->apply({.gain_db = std::round(amount * 12.0f) / 2.0f});
+          id(tweeter_loudness)->apply({.gain_db = std::round(amount * 8.0f) / 2.0f});
+
+  # The settings in use, to copy into the substitutions above
+  - id: export_crossover
+    then:
+      - lambda: |-
+          static const char *const TAG = "crossover";
+          ESP_LOGI(TAG, "crossover %s, %.0f Hz", id(crossover_filter)->current_option().c_str(),
+                   id(crossover_frequency)->state);
+          ESP_LOGI(TAG, "tweeter: gain %+.1f dB, invert %s, delay %s, %.1f mm", id(tweeter_gain)->state,
+                   YESNO(id(tweeter_invert)->state), ONOFF(id(tweeter_delay_switch)->state),
+                   id(tweeter_delay_distance)->state);
+          ESP_LOGI(TAG, "mid: gain %+.1f dB, invert %s, delay %s, %.1f mm", id(mid_gain)->state,
+                   YESNO(id(mid_invert)->state), ONOFF(id(mid_delay_switch)->state), id(mid_delay_distance)->state);
+          ESP_LOGI(TAG, "subsonic filter %s, %.0f Hz", ONOFF(id(subsonic_filter)->state),
+                   id(subsonic_frequency)->state);
+          ESP_LOGI(TAG, "Linkwitz transform %s, f0 %.0f Hz, Q0 %.2f, fp %.0f Hz, Qp %.2f",
+                   ONOFF(id(linkwitz_transform)->state), id(linkwitz_f0)->state, id(linkwitz_q0)->state,
+                   id(linkwitz_fp)->state, id(linkwitz_qp)->state);
+          ESP_LOGI(TAG, "baffle %.0f cm, %s", id(baffle_width)->state, id(baffle_placement)->current_option().c_str());
+          ESP_LOGI(TAG, "tweeter notch %.0f Hz, %+.1f dB, Q %.1f", id(tweeter_notch_frequency)->state,
+                   id(tweeter_notch_gain)->state, id(tweeter_notch_q)->state);
+          ESP_LOGI(TAG, "air shelf %+.1f dB", id(air_gain)->state);
+          ESP_LOGI(TAG, "loudness %s, reference %.0f dB", ONOFF(id(loudness)->state), id(loudness_reference)->state);
+          ESP_LOGI(TAG, "headroom compensation %s", ONOFF(id(headroom_compensation)->state));
+          ESP_LOGI(TAG, "tweeter PEQ 1: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_1_type)->current_option().c_str(), id(tweeter_peq_1_frequency)->state,
+                   id(tweeter_peq_1_gain)->state, id(tweeter_peq_1_q)->state);
+          ESP_LOGI(TAG, "tweeter PEQ 2: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_2_type)->current_option().c_str(), id(tweeter_peq_2_frequency)->state,
+                   id(tweeter_peq_2_gain)->state, id(tweeter_peq_2_q)->state);
+          ESP_LOGI(TAG, "tweeter PEQ 3: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_3_type)->current_option().c_str(), id(tweeter_peq_3_frequency)->state,
+                   id(tweeter_peq_3_gain)->state, id(tweeter_peq_3_q)->state);
+          ESP_LOGI(TAG, "tweeter PEQ 4: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_4_type)->current_option().c_str(), id(tweeter_peq_4_frequency)->state,
+                   id(tweeter_peq_4_gain)->state, id(tweeter_peq_4_q)->state);
+          ESP_LOGI(TAG, "tweeter PEQ 5: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_5_type)->current_option().c_str(), id(tweeter_peq_5_frequency)->state,
+                   id(tweeter_peq_5_gain)->state, id(tweeter_peq_5_q)->state);
+          ESP_LOGI(TAG, "tweeter PEQ 6: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(tweeter_peq_6_type)->current_option().c_str(), id(tweeter_peq_6_frequency)->state,
+                   id(tweeter_peq_6_gain)->state, id(tweeter_peq_6_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 1: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_1_type)->current_option().c_str(), id(mid_peq_1_frequency)->state,
+                   id(mid_peq_1_gain)->state, id(mid_peq_1_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 2: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_2_type)->current_option().c_str(), id(mid_peq_2_frequency)->state,
+                   id(mid_peq_2_gain)->state, id(mid_peq_2_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 3: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_3_type)->current_option().c_str(), id(mid_peq_3_frequency)->state,
+                   id(mid_peq_3_gain)->state, id(mid_peq_3_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 4: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_4_type)->current_option().c_str(), id(mid_peq_4_frequency)->state,
+                   id(mid_peq_4_gain)->state, id(mid_peq_4_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 5: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_5_type)->current_option().c_str(), id(mid_peq_5_frequency)->state,
+                   id(mid_peq_5_gain)->state, id(mid_peq_5_q)->state);
+          ESP_LOGI(TAG, "mid PEQ 6: %s, %.0f Hz, %+.1f dB, Q %.2f",
+                   id(mid_peq_6_type)->current_option().c_str(), id(mid_peq_6_frequency)->state,
+                   id(mid_peq_6_gain)->state, id(mid_peq_6_q)->state);
+
+  # Every setting back to the substitutions above; the channel volumes stay as set
+  - id: reset_crossover
+    then:
+      - switch.control:
+          id: headroom_compensation
+          state: ${headroom_compensation}
+      - switch.control:
+          id: loudness
+          state: ${loudness}
+      - select.first: crossover_filter
+      - number.set:
+          id: crossover_frequency
+          value: ${crossover_frequency}
+      - number.set:
+          id: tweeter_gain
+          value: ${tweeter_gain}
+      - number.set:
+          id: mid_gain
+          value: ${mid_gain}
+      - switch.control:
+          id: tweeter_invert
+          state: ${tweeter_invert}
+      - switch.control:
+          id: mid_invert
+          state: ${mid_invert}
+      - tas58xx.set_filter:
+          id: tweeter_delay
+          filter_type: flat
+          distance: ${tweeter_delay}mm
+      - tas58xx.set_filter:
+          id: mid_delay
+          filter_type: flat
+          distance: ${mid_delay}mm
+      - tas58xx.set_filter:
+          id: mid_subsonic
+          filter_type: flat
+          frequency: ${subsonic_frequency}Hz
+      - tas58xx.set_filter:
+          id: mid_linkwitz
+          filter_type: flat
+          frequency: ${linkwitz_f0}Hz
+          q_factor: ${linkwitz_q0}
+          target_frequency: ${linkwitz_fp}Hz
+          target_q_factor: ${linkwitz_qp}
+      - number.set:
+          id: baffle_width
+          value: ${baffle_width}
+      - select.set:
+          id: baffle_placement
+          option: ${baffle_placement}
+      - tas58xx.set_filter:
+          id: tweeter_notch
+          frequency: ${tweeter_notch_frequency}Hz
+          gain: ${tweeter_notch_gain}dB
+          q_factor: ${tweeter_notch_q}
+      - tas58xx.set_filter:
+          id: tweeter_air
+          gain: ${air_gain}dB
+      - number.set:
+          id: loudness_reference
+          value: ${loudness_reference}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_1}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_2}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_3}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_4}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_5}
+      - tas58xx.set_filter: {<<: *peq_reset, id: tweeter_peq_6}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_1}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_2}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_3}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_4}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_5}
+      - tas58xx.set_filter: {<<: *peq_reset, id: mid_peq_6}
+
+button:
+  - platform: template
+    name: Export Crossover to Log
+    on_press:
+      - script.execute: export_crossover
+  - platform: template
+    name: Reset Crossover to YAML
+    on_press:
+      - script.execute: reset_crossover
+
+esphome:
+  # After the saved settings are restored
+  on_boot:
+    - priority: -100
+      then:
+        - script.execute: apply_driver_gains
+        - script.execute: apply_baffle_step
+        - script.execute: apply_loudness
+
+# Added to the media player of the board file
+media_player:
+  - id: !extend external_media_player
+    # The loudness follows the volume
+    on_volume:
+      - if:
+          condition:
+            switch.is_on: loudness
+          then:
+            - script.execute: apply_loudness

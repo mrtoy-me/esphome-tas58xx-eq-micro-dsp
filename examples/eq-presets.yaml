@@ -1,0 +1,173 @@
+# Player with a choice of a low pass or a high pass for each output, for example a subwoofer on one and a full range
+# speaker on the other. A board file includes this file; README.md describes it.
+
+substitutions:
+  mixer_mode: stereo
+
+audio_dac:
+  - platform: tas58xx
+    id: external_dac
+    model: ${amplifier}
+    enable_pin: ${enable_pin}
+    analog_gain: ${analog_gain}
+    mixer_mode: ${mixer_mode}
+    volume_max_db: 0dB
+    volume_min_db: -60dB
+    update_interval: 5s
+    dsp_filters:
+      while_eq_on:
+        # The EQ switch turns these off, also the low pass or high pass: ignore_eq_protection_checks allows that
+        - id: left_preset
+          channel: left
+          ignore_eq_protection_checks: true
+          # LF is a 24 dB per octave low pass, HF a high pass of the same slope with a shelf that brings its pass band
+          # back to 0 dB. Each preset uses three biquads. &speaker_presets names this list for the right channel.
+          presets: &speaker_presets
+            - name: Flat
+              filters:
+                - filter_type: flat
+                - filter_type: flat
+                - filter_type: flat
+            - name: LF 60 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 60Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 60Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 70 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 70Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 70Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 80 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 80Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 80Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 90 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 90Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 90Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 100 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 100Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 100Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 110 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 110Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 110Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 120 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 120Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 120Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 130 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 130Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 130Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 140 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 140Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 140Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: LF 150 Hz
+              filters:
+                - {filter_type: low_pass, frequency: 150Hz, alignment: chebyshev_2}
+                - {filter_type: low_pass, frequency: 150Hz, alignment: chebyshev_2}
+                - filter_type: flat
+            - name: HF 60 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 60Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 60Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 200Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 70 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 70Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 70Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 200Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 80 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 80Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 80Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 200Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 90 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 90Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 90Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 200Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 100 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 100Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 100Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 200Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 110 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 110Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 110Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 220Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 120 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 120Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 120Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 240Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 130 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 130Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 130Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 260Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 140 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 140Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 140Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 280Hz, gain: 1dB, q_factor: 0.5}
+            - name: HF 150 Hz
+              filters:
+                - {filter_type: high_pass, frequency: 150Hz, alignment: chebyshev_2}
+                - {filter_type: high_pass, frequency: 150Hz, alignment: chebyshev_2}
+                - {filter_type: high_shelf, frequency: 300Hz, gain: 1dB, q_factor: 0.5}
+        - id: right_preset
+          channel: right
+          ignore_eq_protection_checks: true
+          presets: *speaker_presets      # the same list as the left channel
+
+number:
+  - platform: tas58xx
+    left_channel_volume:
+      name: Channel Volume Left
+    right_channel_volume:
+      name: Channel Volume Right
+
+select:
+  - platform: tas58xx
+    mixer_mode:
+      name: Mixer Mode
+    preset_controls:
+      - name: EQ Preset Left
+        preset_filter_id: left_preset
+      - name: EQ Preset Right
+        preset_filter_id: right_preset
+
+switch:
+  - platform: tas58xx
+    activate:
+      name: Enable DAC
+      id: enable_dac
+    eq_mode:
+      name: EQ
+
+sensor:
+  - platform: tas58xx
+    left_peak_gain:
+      name: Left Peak Gain
+    right_peak_gain:
+      name: Right Peak Gain
+
+binary_sensor:
+  - platform: tas58xx
+    have_fault:
+      name: Any Faults
+    bq_write_failed:
+      name: BQ Write Failed

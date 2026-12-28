@@ -1,0 +1,113 @@
+# Player with a 15-band graphic EQ for each output: each band has a gain number for the left channel and one for the
+# right. A board file includes this file; README.md describes it.
+
+substitutions:
+  mixer_mode: stereo
+
+audio_dac:
+  - platform: tas58xx
+    id: external_dac
+    model: ${amplifier}
+    enable_pin: ${enable_pin}
+    analog_gain: ${analog_gain}
+    mixer_mode: ${mixer_mode}
+    volume_max_db: 0dB
+    volume_min_db: -60dB
+    update_interval: 5s
+    dsp_filters:
+      while_eq_on:
+        - {id: left_eq_20hz, channel: left, filter_type: equalizer, frequency: 20Hz, q_factor: 2, controls: {gain: 0dB}}
+        - {id: left_eq_31_5hz, channel: left, filter_type: equalizer, frequency: 31.5Hz, q_factor: 2, controls: {gain: 0dB}}
+        - {id: left_eq_50hz, channel: left, filter_type: equalizer, frequency: 50Hz, q_factor: 1.5, controls: {gain: 0dB}}
+        - {id: left_eq_80hz, channel: left, filter_type: equalizer, frequency: 80Hz, q_factor: 1.5, controls: {gain: 0dB}}
+        - {id: left_eq_125hz, channel: left, filter_type: equalizer, frequency: 125Hz, q_factor: 1, controls: {gain: 0dB}}
+        - {id: left_eq_200hz, channel: left, filter_type: equalizer, frequency: 200Hz, q_factor: 1, controls: {gain: 0dB}}
+        - {id: left_eq_315hz, channel: left, filter_type: equalizer, frequency: 315Hz, q_factor: 0.9, controls: {gain: 0dB}}
+        - {id: left_eq_500hz, channel: left, filter_type: equalizer, frequency: 500Hz, q_factor: 0.9, controls: {gain: 0dB}}
+        - {id: left_eq_800hz, channel: left, filter_type: equalizer, frequency: 800Hz, q_factor: 0.8, controls: {gain: 0dB}}
+        - {id: left_eq_1250hz, channel: left, filter_type: equalizer, frequency: 1250Hz, q_factor: 0.8, controls: {gain: 0dB}}
+        - {id: left_eq_2000hz, channel: left, filter_type: equalizer, frequency: 2000Hz, q_factor: 0.7, controls: {gain: 0dB}}
+        - {id: left_eq_3150hz, channel: left, filter_type: equalizer, frequency: 3150Hz, q_factor: 0.7, controls: {gain: 0dB}}
+        - {id: left_eq_5000hz, channel: left, filter_type: equalizer, frequency: 5000Hz, q_factor: 0.6, controls: {gain: 0dB}}
+        - {id: left_eq_8000hz, channel: left, filter_type: equalizer, frequency: 8000Hz, q_factor: 0.6, controls: {gain: 0dB}}
+        - {id: left_eq_16000hz, channel: left, filter_type: equalizer, frequency: 16000Hz, q_factor: 0.5, controls: {gain: 0dB}}
+        - {id: right_eq_20hz, channel: right, filter_type: equalizer, frequency: 20Hz, q_factor: 2, controls: {gain: 0dB}}
+        - {id: right_eq_31_5hz, channel: right, filter_type: equalizer, frequency: 31.5Hz, q_factor: 2, controls: {gain: 0dB}}
+        - {id: right_eq_50hz, channel: right, filter_type: equalizer, frequency: 50Hz, q_factor: 1.5, controls: {gain: 0dB}}
+        - {id: right_eq_80hz, channel: right, filter_type: equalizer, frequency: 80Hz, q_factor: 1.5, controls: {gain: 0dB}}
+        - {id: right_eq_125hz, channel: right, filter_type: equalizer, frequency: 125Hz, q_factor: 1, controls: {gain: 0dB}}
+        - {id: right_eq_200hz, channel: right, filter_type: equalizer, frequency: 200Hz, q_factor: 1, controls: {gain: 0dB}}
+        - {id: right_eq_315hz, channel: right, filter_type: equalizer, frequency: 315Hz, q_factor: 0.9, controls: {gain: 0dB}}
+        - {id: right_eq_500hz, channel: right, filter_type: equalizer, frequency: 500Hz, q_factor: 0.9, controls: {gain: 0dB}}
+        - {id: right_eq_800hz, channel: right, filter_type: equalizer, frequency: 800Hz, q_factor: 0.8, controls: {gain: 0dB}}
+        - {id: right_eq_1250hz, channel: right, filter_type: equalizer, frequency: 1250Hz, q_factor: 0.8, controls: {gain: 0dB}}
+        - {id: right_eq_2000hz, channel: right, filter_type: equalizer, frequency: 2000Hz, q_factor: 0.7, controls: {gain: 0dB}}
+        - {id: right_eq_3150hz, channel: right, filter_type: equalizer, frequency: 3150Hz, q_factor: 0.7, controls: {gain: 0dB}}
+        - {id: right_eq_5000hz, channel: right, filter_type: equalizer, frequency: 5000Hz, q_factor: 0.6, controls: {gain: 0dB}}
+        - {id: right_eq_8000hz, channel: right, filter_type: equalizer, frequency: 8000Hz, q_factor: 0.6, controls: {gain: 0dB}}
+        - {id: right_eq_16000hz, channel: right, filter_type: equalizer, frequency: 16000Hz, q_factor: 0.5, controls: {gain: 0dB}}
+
+number:
+  - platform: tas58xx
+    gain_controls:
+      - {name: Left EQ Gain 20Hz, adjustable_filter_id: left_eq_20hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 31.5Hz, adjustable_filter_id: left_eq_31_5hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 50Hz, adjustable_filter_id: left_eq_50hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 80Hz, adjustable_filter_id: left_eq_80hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 125Hz, adjustable_filter_id: left_eq_125hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 200Hz, adjustable_filter_id: left_eq_200hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 315Hz, adjustable_filter_id: left_eq_315hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 500Hz, adjustable_filter_id: left_eq_500hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 800Hz, adjustable_filter_id: left_eq_800hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 1250Hz, adjustable_filter_id: left_eq_1250hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 2000Hz, adjustable_filter_id: left_eq_2000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 3150Hz, adjustable_filter_id: left_eq_3150hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 5000Hz, adjustable_filter_id: left_eq_5000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 8000Hz, adjustable_filter_id: left_eq_8000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Left EQ Gain 16000Hz, adjustable_filter_id: left_eq_16000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 20Hz, adjustable_filter_id: right_eq_20hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 31.5Hz, adjustable_filter_id: right_eq_31_5hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 50Hz, adjustable_filter_id: right_eq_50hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 80Hz, adjustable_filter_id: right_eq_80hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 125Hz, adjustable_filter_id: right_eq_125hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 200Hz, adjustable_filter_id: right_eq_200hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 315Hz, adjustable_filter_id: right_eq_315hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 500Hz, adjustable_filter_id: right_eq_500hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 800Hz, adjustable_filter_id: right_eq_800hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 1250Hz, adjustable_filter_id: right_eq_1250hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 2000Hz, adjustable_filter_id: right_eq_2000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 3150Hz, adjustable_filter_id: right_eq_3150hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 5000Hz, adjustable_filter_id: right_eq_5000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 8000Hz, adjustable_filter_id: right_eq_8000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+      - {name: Right EQ Gain 16000Hz, adjustable_filter_id: right_eq_16000hz, min_value: -15dB, max_value: 15dB, step: 1dB}
+    left_channel_volume:
+      name: Channel Volume Left
+    right_channel_volume:
+      name: Channel Volume Right
+
+select:
+  - platform: tas58xx
+    mixer_mode:
+      name: Mixer Mode
+
+switch:
+  - platform: tas58xx
+    activate:
+      name: Enable DAC
+      id: enable_dac
+    eq_mode:
+      name: EQ
+
+sensor:
+  - platform: tas58xx
+    left_peak_gain:
+      name: Left Peak Gain
+    right_peak_gain:
+      name: Right Peak Gain
+
+binary_sensor:
+  - platform: tas58xx
+    have_fault:
+      name: Any Faults
+    bq_write_failed:
+      name: BQ Write Failed

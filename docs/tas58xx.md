@@ -110,7 +110,7 @@ The DSP of the TAS5805M and TAS5825M has 15 biquad filters per channel. The filt
 
 | Filter | Set by |
 |---|---|
-| [Raw biquad](#raw-biquads) | Coefficients designed elsewhere |
+| [Raw biquad](#raw-biquads) | `coefficients` or `words` of a filter designed elsewhere |
 | [Typed filter](#typed-filters) | Its type, frequency, gain and Q in the configuration |
 | [Adjustable filter](#adjustable-filters) | Numbers, selects, switches, actions and lambdas, while the device runs |
 | [Preset filter](#preset-filters) | A select that chooses one of several sets of filters |

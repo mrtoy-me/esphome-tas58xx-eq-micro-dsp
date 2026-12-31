@@ -6,7 +6,7 @@ each section links to its part of it.
 
 | Topic | Sections |
 |---|---|
-| Filters as coefficients | [Raw biquads](#raw-biquads) |
+| Filters given by `coefficients` or `words` | [Raw biquads](#raw-biquads) |
 | EQ on and off | [EQ switch](#eq-switch) |
 | Level and sample rate | [Headroom check](#headroom-check) and [DSP rate](#dsp-rate) |
 | Basic filters | [Tone filters](#tone-filters), [low and high pass](#low-pass-and-high-pass), [gain and polarity](#gain-and-polarity) |
@@ -109,8 +109,8 @@ The log shows the filters when audio first starts, for example
 
 Reference: [Raw Biquads](tas58xx.md#raw-biquads)
 
-A raw biquad holds the coefficients of a filter designed elsewhere, for 96 kHz. Each channel has 15 biquads. A filter
-that boosts names its `channel`.
+A raw biquad is a filter designed elsewhere, for 96 kHz, given by its `coefficients` or `words`. Each channel has 15
+biquads. A filter that boosts names its `channel`.
 
 ```yaml
 audio_dac:

@@ -17,8 +17,8 @@ The tas58xx EQ component is a **beta**. It needs the `dev` version of ESPHome, a
 The DSP of the DAC has 15 biquads for each channel. The tas58xx EQ component adds the following to the tas58xx core
 component:
 
-- **Raw biquads**: filters designed elsewhere, for example in REW or in the manufacturer's tuning software, entered as
-  coefficients.
+- **Raw biquads**: filters designed elsewhere, for example in REW or in the manufacturer's tuning software, given by
+  their `coefficients` or `words`.
 - **Typed filters**: filters set by type, frequency, gain and Q in the YAML, such as `equalizer`, `low_shelf`,
   `high_pass`, `notch` and `linkwitz_transform`.
 - **Adjustable filters**: typed filters whose settings are changed while the device runs, by numbers, selects, switches,
@@ -65,10 +65,11 @@ audio_dac:
 
 31 December 2026, compared with the version of 28 December 2026:
 
-- A channel whose level goes above +24 dB fails validation, also with raw biquads only; before, raw biquads only gave a
-  warning. Such a configuration could clip. Lower a gain level on that channel.
+- A channel whose level goes above +24 dB fails validation. This now includes a channel with only raw biquads
+  (`coefficients` or `words`), which gave a warning before. Such a configuration could clip. Lower a gain level on that
+  channel.
 - The component runs on ESP-IDF 5.5.4 or newer; before, it needed 6.1. It uses micro-dsp 0.4.1.
-- The headroom check also finds the peak of very narrow raw biquads.
+- The headroom check also finds the peak of very narrow raw biquads (`coefficients` or `words`).
 - The config dump has one entry for all DSP filters, and the build log names each biquad `BQ1`, `BQ2` and so on.
 
 ## Documentation

@@ -2,11 +2,13 @@
 
 import esphome.codegen as cg
 from esphome.components.const import CONF_BANDWIDTH
+from esphome.components.esp32 import add_idf_component, require_idf_version
+import esphome.config_validation as cv
 from esphome.const import CONF_FREQUENCY, CONF_GAIN, CONF_ID, CONF_INVERT, CONF_NAME
-from esphome.core import CORE
 from esphome.cpp_generator import MockObj
 from esphome.types import ConfigType
 
+from . import tas58xx_ns
 from .controls import CONTROL_LISTS, NUMBER_SETTINGS, get_data
 from .filter_schema import (
     ALIGNMENT_ENUM,
@@ -34,13 +36,12 @@ from .filter_schema import (
     option_entry,
     preset_sections,
     protective_type,
-    tas58xx_ns,
     typed_filter_formula,
     typed_filters_by_id,
     types_without_flat,
 )
 
-BiquadWords = tas58xx_ns.namespace("eq_design").struct("BiquadWords")
+BiquadWords = tas58xx_ns.struct("BiquadWords")
 TypedFilter = tas58xx_ns.struct("TypedFilter")
 FilterOption = tas58xx_ns.struct("FilterOption")
 AlignmentOption = tas58xx_ns.struct("AlignmentOption")
@@ -48,7 +49,11 @@ SettingRange = tas58xx_ns.struct("SettingRange")
 FilterControl = tas58xx_ns.struct("FilterControl")
 EqFormula = tas58xx_ns.namespace("eq_design").enum("EqFormula", is_class=True)
 
-MICRO_DSP_VERSION = "0.4.0"
+MICRO_DSP_VERSION = "0.4.1"
+# The lowest version in the library's idf_component.yml
+validate_typed_filter_framework = require_idf_version(
+    cv.Version(5, 5, 4), "A filter with filter_type or presets"
+)
 
 # The formulas micro-dsp designs with functions of their own, always built: USE_TAS58XX_EQ_<formula> compiles the code
 # that calls them. Every other formula is one of its filter types
@@ -282,14 +287,12 @@ def _adjustable_filters_to_code(
             cg.add(variables[filter_id].set_invert_when(variables[source_id], mask))
 
 
-def add_micro_dsp(formulas: set[str]) -> None:
-    """Adds the library, built with only the TAS58xx profile and the filter types among these formulas"""
-    if CORE.is_esp32:
-        from esphome.components.esp32 import add_idf_component
-
-        add_idf_component(name="micro-dsp/micro-dsp", ref=MICRO_DSP_VERSION)
+def add_micro_dsp_library(formulas: set[str]) -> None:
+    """Adds the library, built with only the TAS58xx profile and format and the filter types among these formulas"""
+    add_idf_component(name="micro-dsp/micro-dsp", ref=MICRO_DSP_VERSION)
     cg.add_build_flag("-DMICRO_DSP_SELECTED_PROFILES")
     cg.add_build_flag("-DMICRO_DSP_WITH_PROFILE_TI_TAS58XX")
+    cg.add_build_flag("-DMICRO_DSP_WITH_FORMAT_TI_TAS58XX_EQ")
     cg.add_build_flag("-DMICRO_DSP_SELECTED_FILTER_TYPES")
     for formula in sorted(formulas):
         if formula in FUNCTION_FORMULAS:
@@ -297,10 +300,12 @@ def add_micro_dsp(formulas: set[str]) -> None:
         else:
             # The all pass by delay is the 1st order all pass
             filter_type = formula.removesuffix("_BY_DELAY")
+            if filter_type != formula:
+                cg.add_define(f"USE_TAS58XX_EQ_{formula}")
             cg.add_build_flag(f"-DMICRO_DSP_WITH_{filter_type}")
 
 
-def typed_filters_to_code(
+def add_typed_filters(
     config: ConfigType, var: MockObj, typed: list[tuple[str, ConfigType, int, int]]
 ) -> None:
     """The typed filters' design inputs as a const table, in DSP order after the raw biquads; the build flags of the
@@ -328,4 +333,4 @@ def typed_filters_to_code(
             adjustable[str(entry[CONF_ID])] = (first, sections + 1, entry)
     if adjustable:
         _adjustable_filters_to_code(config, var, typed, adjustable, formulas)
-    add_micro_dsp(formulas)
+    add_micro_dsp_library(formulas)

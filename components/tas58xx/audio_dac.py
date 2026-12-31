@@ -1,10 +1,7 @@
-import cmath
 from collections.abc import Iterator
 from dataclasses import dataclass
-from fractions import Fraction
 import itertools
 import logging
-import math
 from typing import Any
 
 from esphome import automation, pins
@@ -35,18 +32,19 @@ from esphome.cpp_generator import MockObj
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
-from . import DOMAIN
+from . import DOMAIN, tas58xx_ns
 from .controls import ACTION_SET_COEFFICIENTS, NUMBER_SETTINGS, check_controls, get_data
 from .filter_math import (
     DESIGN_SAMPLE_RATE,
     DSP_RATES,
-    FLAT_TERMS,
-    PEAK_LIMIT_DB,
+    FLAT_SECTION,
+    HEADROOM_DB,
     WORD_ONE,
-    Terms,
-    raw_biquad_terms,
-    search_peak_db,
-    terms_end_gains_db,
+    Section,
+    chain_peak,
+    end_gains_db,
+    peak_gain,
+    raw_section,
 )
 from .filter_schema import (
     CHANNEL_BOTH,
@@ -68,7 +66,6 @@ from .filter_schema import (
     DSP_FILTERS_SCHEMA,
     alignment_sections,
     dsp_filter_lists,
-    entry_label,
     filter_alignments,
     is_preset,
     is_typed,
@@ -79,13 +76,13 @@ from .filter_schema import (
     protective_type,
     raw_biquad_values,
     raw_biquad_words,
-    tas58xx_ns,
+    typed_filter_name,
     typed_filter_sections,
-    typed_filter_terms,
     typed_filters_by_id,
+    typed_section,
     types_without_flat,
 )
-from .generate import typed_filters_to_code
+from .generate import add_typed_filters, validate_typed_filter_framework
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -118,7 +115,7 @@ MODULATIONS = Modulation.options("bd_mode", "1spw_mode", prefix="MODULATION_")
 FAULT_OUTPUT_NONE = "none"
 
 BIQUADS_PER_CHANNEL = 15  # same as TAS58XX_BIQUADS_PER_CHANNEL in tas58xx.h
-# The raw biquad does not apply to that channel; same as NO_BQ in tas58xx.h
+# The filter does not apply to that channel; same as NO_BQ in tas58xx.h
 NO_BQ = 0xFF
 
 BOOST_LIMIT_DB = 0.1
@@ -180,62 +177,11 @@ def _analog_gain_validator(model: Model):
     return validator
 
 
-def _phi_terms(
-    x0: Fraction, x1: Fraction, x2: Fraction
-) -> tuple[Fraction, Fraction, Fraction]:
-    """|x0 + x1 z^-1 + x2 z^-2|^2 on the unit circle as k0 + k1 phi + k2 phi^2, phi = sin^2(w / 2)"""
-    return ((x0 + x1 + x2) ** 2, -4 * (x0 * x1 + x1 * x2 + 4 * x0 * x2), 16 * x0 * x2)
-
-
-def _stationary_points(
-    n: tuple[Fraction, Fraction, Fraction], d: tuple[Fraction, Fraction, Fraction]
-) -> list[float]:
-    """Values of phi where (N / D)' = 0: N'D - ND' is a quadratic, as the phi^3 terms cancel"""
-    p2 = n[2] * d[1] - n[1] * d[2]
-    p1 = 2 * (n[2] * d[0] - n[0] * d[2])
-    p0 = n[1] * d[0] - n[0] * d[1]
-    if p2 != 0 and p1 * p1 >= 4 * p2 * p0:
-        # Roots as q / p2 and p0 / q: no cancellation
-        q = -(p1 + math.copysign(math.sqrt(p1 * p1 - 4 * p2 * p0), p1)) / 2
-        return [q / p2] + ([p0 / q] if q != 0 else [])
-    if p2 == 0 and p1 != 0:
-        return [float(-p0 / p1)]
-    return []
-
-
-def peak_gain(values: list[float]) -> tuple[float, float]:
-    """Peak gain in dB of a stable biquad (TI signs) from 0 Hz to Nyquist at 96 kHz, and its frequency"""
-    b0, b1, b2, a1, a2 = values
-    # |H|^2 = N(phi) / D(phi), phi = sin^2(w / 2), peaks at a band end or a stationary point. Exact terms: in
-    # floats they cancel near a narrow peak and move the stationary point off it
-    e0, e1, e2, f1, f2 = (Fraction(value) for value in values)
-    # TI signs: the denominator is 1 - a1 z^-1 - a2 z^-2
-    n = _phi_terms(e0, e1, e2)
-    d = _phi_terms(Fraction(1), -f1, -f2)
-    angles = [0.0, math.pi]
-    angles.extend(
-        2 * math.asin(math.sqrt(phi))
-        for phi in _stationary_points(n, d)
-        if 0 <= phi <= 1
-    )
-
-    def gain_squared(w: float) -> float:
-        # On the unit circle, not from N / D, which loses precision near Nyquist
-        z1 = cmath.exp(-1j * w)
-        numerator = abs(b0 + b1 * z1 + b2 * z1 * z1) ** 2
-        return numerator / abs(1 - a1 * z1 - a2 * z1 * z1) ** 2
-
-    w = max(angles, key=gain_squared)
-    gain = gain_squared(w)
-    peak_db = 10 * math.log10(gain) if gain > 0 else -math.inf
-    return peak_db, w * DESIGN_SAMPLE_RATE / (2 * math.pi)
-
-
 def pass_filter_type(values: list[float]) -> str | None:
     """high-pass if the biquad blocks 0 Hz, low-pass if it blocks 48 kHz, band-pass if both; else None"""
     b0, b1, b2, _, _ = values
     sums = (b0 + b1 + b2, b0 - b1 + b2)
-    ends = terms_end_gains_db(raw_biquad_terms(values))
+    ends = end_gains_db(raw_section(values))
     blocks_0_hz, blocks_48_khz = (
         gain_db < PASS_FILTER_LIMIT_DB
         or (abs(b_sum) <= PASS_FILTER_ROUNDING and gain_db < END_CUT_LIMIT_DB)
@@ -246,10 +192,10 @@ def pass_filter_type(values: list[float]) -> str | None:
     return "low-pass" if blocks_48_khz else None
 
 
-def end_cut_gain(sections: list[Terms]) -> tuple[float, str] | None:
+def end_cut_gain(sections: list[Section]) -> tuple[float, str] | None:
     """Check for a filter whose biquads cut 0 Hz or 48 kHz by more than 6 dB, short of a pass filter:
     return (gain in dB, frequency); else None."""
-    for ends in zip(*map(terms_end_gains_db, sections), strict=True):
+    for ends in zip(*map(end_gains_db, sections), strict=True):
         gain_db = sum(gain for gain, _ in ends)
         if PASS_FILTER_LIMIT_DB <= gain_db < END_CUT_LIMIT_DB:
             return gain_db, ends[0][1]
@@ -261,7 +207,7 @@ def _check_protection(
     prefix: str,
     protective: str | None,
     error_start: str,
-    designs: list[tuple[str, list[Terms]]],
+    designs: list[tuple[str, list[Section]]],
     path: list[str | int],
 ) -> None:
     """A while_eq_on entry that may protect a speaker is an error without ignore_eq_protection_checks. Warns when that is
@@ -343,30 +289,9 @@ def _validate_raw_biquad(
             message_prefix(key, entry, f"entry {number}"),
             filter_type and "a pass filter",
             f"{key}: entry {number} is a {filter_type} filter, which",
-            [("", [raw_biquad_terms(values)])],
+            [("", [raw_section(values)])],
             path,
         )
-
-
-def raw_biquad_bqs(biquads: list[ConfigType], pbtl: bool) -> list[tuple[int, int]]:
-    """Left and right biquad of each entry, in YAML order; NO_BQ where it does not apply."""
-    bqs = []
-    left = right = 0
-    for entry in biquads:
-        channel = entry[CONF_CHANNEL]
-        left_bq = right_bq = NO_BQ
-        if channel in (CHANNEL_LEFT, CHANNEL_BOTH):
-            left_bq, left = left, left + 1
-        # PBTL outputs the left channel only
-        if channel == CHANNEL_RIGHT or (channel == CHANNEL_BOTH and not pbtl):
-            right_bq, right = right, right + 1
-        bqs.append((left_bq, right_bq))
-    return bqs
-
-
-def raw_biquad_counts(bqs: list[tuple[int, int]]) -> tuple[int, int]:
-    """DSP biquads used on the left and right channel"""
-    return tuple(sum(bq[side] != NO_BQ for bq in bqs) for side in (0, 1))
 
 
 def ignores_protection(key: str, entry: ConfigType) -> bool:
@@ -376,13 +301,6 @@ def ignores_protection(key: str, entry: ConfigType) -> bool:
     if is_typed(entry):
         return protective_type(entry) is not None
     return pass_filter_type(raw_biquad_values(entry)) is not None
-
-
-def entry_terms(entry: ConfigType, rate: float) -> Terms:
-    """An entry's analog section at a DSP rate; raw biquads keep their words at either rate"""
-    if is_typed(entry):
-        return typed_filter_terms(entry, rate)
-    return raw_biquad_terms(raw_biquad_values(entry))
 
 
 def typed_filter_peak_db(
@@ -406,8 +324,8 @@ def typed_filter_peak_db(
             for corner in corners
         ]
     return max(
-        search_peak_db(
-            [typed_filter_terms(section, rate) for section in sections],
+        chain_peak(
+            [typed_section(section, rate) for section in sections],
             rate,
             from_input=False,
         )[0]
@@ -416,27 +334,76 @@ def typed_filter_peak_db(
     )
 
 
-def dsp_entries(config: ConfigType) -> list[tuple[str, int, ConfigType]]:
-    """Every DSP biquad in DSP order, as (list, entry number, entry): raw biquads in YAML order, always_on first, then
-    typed filters by their own peak gain to 0.1 dB, lowest first; a 4th order filter gives one per section, together"""
-    items = [
-        (key, index + 1, entry)
-        for key, entries in dsp_filter_lists(config).items()
-        for index, entry in enumerate(entries)
-    ]
-    typed = [item for item in items if is_typed(item[2])]
-    ranges = get_data().control_ranges.get(str(config.get(CONF_ID)), {})
-    # sorted() keeps YAML order, always_on first, for equal keys
-    typed.sort(
-        key=lambda item: round(
-            typed_filter_peak_db(item[2], ranges.get(str(item[2].get(CONF_ID)))), 1
+@dataclass(frozen=True)
+class DspFilter:
+    """An entry of dsp_filters: its list, its position there from 1, and its configuration. A 4th order filter has one
+    for each of its two biquads"""
+
+    list_key: str
+    position: int
+    entry: ConfigType
+    biquad: int = 1
+
+    @property
+    def is_typed(self) -> bool:
+        return is_typed(self.entry)
+
+    @property
+    def always_on(self) -> bool:
+        return self.list_key == CONF_ALWAYS_ON
+
+    @property
+    def name(self) -> str:
+        name = (
+            typed_filter_name(self.entry)
+            if self.is_typed
+            else f"raw biquad {self.position}"
         )
-    )
-    return [item for item in items if not is_typed(item[2])] + [
-        (key, number, section)
-        for key, number, entry in typed
-        for section in typed_filter_sections(entry)
+        return f"{self.list_key} {name}"
+
+    def section(self, sample_rate: float) -> Section:
+        if self.is_typed:
+            return typed_section(self.entry, sample_rate)
+        # The words are the same at every DSP rate
+        return raw_section(raw_biquad_values(self.entry))
+
+
+def dsp_filters(config: ConfigType) -> list[DspFilter]:
+    """The entries of both lists in DSP order: raw biquads as listed, always_on first; then typed filters by their own
+    peak gain to 0.1 dB, lowest first, so cuts come before boosts; a 4th order filter's two biquads stay together"""
+    filters = [
+        DspFilter(key, position, entry)
+        for key, entries in dsp_filter_lists(config).items()
+        for position, entry in enumerate(entries, 1)
     ]
+    ranges = get_data().control_ranges.get(str(config.get(CONF_ID)), {})
+    # The sort keeps the YAML order of equal gains
+    typed_filters = sorted(
+        (f for f in filters if f.is_typed),
+        key=lambda f: round(
+            typed_filter_peak_db(f.entry, ranges.get(str(f.entry.get(CONF_ID)))), 1
+        ),
+    )
+    return [f for f in filters if not f.is_typed] + [
+        DspFilter(f.list_key, f.position, section, biquad)
+        for f in typed_filters
+        for biquad, section in enumerate(typed_filter_sections(f.entry), 1)
+    ]
+
+
+def channel_filters(config: ConfigType) -> dict[str, list[DspFilter]]:
+    """The filters of the left and the right channel in DSP order, the first one on BQ1"""
+    filters = dsp_filters(config)
+    channels = {
+        channel: [
+            f for f in filters if f.entry[CONF_CHANNEL] in (channel, CHANNEL_BOTH)
+        ]
+        for channel in (CHANNEL_LEFT, CHANNEL_RIGHT)
+    }
+    if config[CONF_DAC_MODE] == "pbtl":
+        # PBTL outputs the left channel only
+        channels[CHANNEL_RIGHT] = []
+    return channels
 
 
 def _validate_typed_filter(entry: ConfigType, key: str, path: list[str | int]) -> None:
@@ -459,7 +426,7 @@ def _validate_typed_filter(entry: ConfigType, key: str, path: list[str | int]) -
         protective,
         f"{prefix}{protective}",
         [
-            (text, [typed_filter_terms(s, DESIGN_SAMPLE_RATE) for s in sections])
+            (text, [typed_section(s, DESIGN_SAMPLE_RATE) for s in sections])
             for text, sections in designs
         ],
         path,
@@ -503,14 +470,14 @@ def _check_invert_when(
 
 def validate_dsp_filters(config: ConfigType) -> None:
     pbtl = config[CONF_DAC_MODE] == "pbtl"
-    filters = typed_filters_by_id(config)
+    filters_by_id = typed_filters_by_id(config)
     for key, entries in dsp_filter_lists(config).items():
         for index, entry in enumerate(entries):
             path = [CONF_DSP_FILTERS, key, index]
             if is_typed(entry):
                 _validate_typed_filter(entry, key, path)
                 if CONF_INVERT_WHEN in entry.get(CONF_CONTROLS, {}):
-                    _check_invert_when(key, entry, filters, path)
+                    _check_invert_when(key, entry, filters_by_id, path)
             else:
                 _validate_raw_biquad(entry, index + 1, path, pbtl, key)
             if pbtl and entry[CONF_CHANNEL] == CHANNEL_RIGHT:
@@ -519,27 +486,12 @@ def validate_dsp_filters(config: ConfigType) -> None:
                     "left channel",
                     path + [CONF_CHANNEL],
                 )
-    for channel, chain in dsp_chains(config).items():
-        if len(chain) > BIQUADS_PER_CHANNEL:
-            typed = any(is_typed(entry) for _, _, entry in chain)
-            kind = "biquads" if typed else "raw biquads"
+    for channel, filters in channel_filters(config).items():
+        if len(filters) > BIQUADS_PER_CHANNEL:
             raise cv.Invalid(
-                f"{channel} channel has {len(chain)} {kind}; the maximum is {BIQUADS_PER_CHANNEL}",
+                f"{channel} channel has {len(filters)} biquads; the maximum is {BIQUADS_PER_CHANNEL}",
                 [CONF_DSP_FILTERS],
             )
-
-
-def dsp_chains(config: ConfigType) -> dict[str, list[tuple[str, int, ConfigType]]]:
-    """Each output channel's entries in DSP order, as (list, entry number, entry); PBTL outputs the left channel"""
-    pbtl = config[CONF_DAC_MODE] == "pbtl"
-    entries = dsp_entries(config)
-    bqs = raw_biquad_bqs([entry for _, _, entry in entries], pbtl)
-    return {
-        channel: [
-            item for item, bq in zip(entries, bqs, strict=True) if bq[side] != NO_BQ
-        ]
-        for side, channel in enumerate((CHANNEL_LEFT, CHANNEL_RIGHT))
-    }
 
 
 @dataclass(frozen=True)
@@ -549,22 +501,22 @@ class PeakState:
     eq_off: bool  # the while_eq_on entries flat
     rate: float
     presets: list[str]  # the preset of each preset filter, as messages name it
-    terms: list[Terms]  # the channel's biquads
+    sections: list[Section]  # the channel's biquads
     most_db: float  # its peak gain is at most this, and this without a preset filter
 
 
-def _peak_states(chain: list[tuple[str, int, ConfigType]]) -> Iterator[PeakState]:
+def _peak_states(filters: list[DspFilter]) -> Iterator[PeakState]:
     """Every filter on and with eq_mode off, at both DSP rates, with each combination of presets"""
-    typed = any(is_typed(entry) for _, _, entry in chain)
+    typed = any(f.is_typed for f in filters)
     # Raw biquads only: always_on first and the same words at either rate, so one check covers both states
     states = [False]
-    if typed and any(key == CONF_WHILE_EQ_ON for key, _, _ in chain):
+    if typed and not all(f.always_on for f in filters):
         states.append(True)
     # A preset filter's biquads together, and the biquads between two of them
     groups = [
         list(group)
         for _, group in itertools.groupby(
-            chain, lambda item: str(item[2][CONF_ID]) if is_preset(item[2]) else None
+            filters, lambda f: str(f.entry[CONF_ID]) if is_preset(f.entry) else None
         )
     ]
     for eq_off, rate in itertools.product(
@@ -573,74 +525,70 @@ def _peak_states(chain: list[tuple[str, int, ConfigType]]) -> Iterator[PeakState
         # Per group, each choice as (its preset's text, its biquads, its own peak gain)
         parts = []
         for group in groups:
-            key, _, first = group[0]
-            if is_preset(first) and not (eq_off and key == CONF_WHILE_EQ_ON):
+            entry = group[0].entry
+            if is_preset(entry) and (group[0].always_on or not eq_off):
                 choices = [
                     (
-                        f"{first[CONF_ID]} on preset {preset[CONF_NAME]}",
-                        preset_sections(first, preset),
-                    )
-                    for preset in first[CONF_PRESETS]
-                ]
-            else:
-                choices = [
-                    (
-                        "",
+                        f"{entry[CONF_ID]} on preset {preset[CONF_NAME]}",
                         [
-                            None if eq_off and key == CONF_WHILE_EQ_ON else entry
-                            for key, _, entry in group
+                            typed_section(s, rate)
+                            for s in preset_sections(entry, preset)
                         ],
                     )
+                    for preset in entry[CONF_PRESETS]
                 ]
-            parts.append([])
-            for text, sections in choices:
-                terms = [
-                    FLAT_TERMS if section is None else entry_terms(section, rate)
-                    for section in sections
+            else:
+                biquads = [
+                    FLAT_SECTION if eq_off and not f.always_on else f.section(rate)
+                    for f in group
                 ]
-                parts[-1].append((text, terms, search_peak_db(terms, rate)[0]))
+                choices = [("", biquads)]
+            parts.append(
+                [
+                    (text, biquads, chain_peak(biquads, rate)[0])
+                    for text, biquads in choices
+                ]
+            )
         for combination in itertools.product(*parts):
             yield PeakState(
                 eq_off,
                 rate,
                 [text for text, _, _ in combination if text],
-                [section for _, terms, _ in combination for section in terms],
+                [section for _, biquads, _ in combination for section in biquads],
                 sum((peak_db for _, _, peak_db in combination), 0.0),
             )
 
 
-def check_peak_gain(config: ConfigType) -> None:
-    """+24 dB check of each channel along its biquads in each of its states: an error on a channel with a typed filter, a
-    warning on one of raw biquads only"""
-    for channel, chain in dsp_chains(config).items():
-        for state in _peak_states(chain):
-            # 0.1 dB for the search's grid
-            if state.most_db <= PEAK_LIMIT_DB - 0.1:
-                continue
-            peak_db, frequency, position = search_peak_db(state.terms, state.rate)
-            if peak_db <= PEAK_LIMIT_DB:
-                continue
-            key, number, entry = chain[position - 1]
-            named = list(state.presets)
-            if state.rate != DESIGN_SAMPLE_RATE:
-                named.append(f"the DSP at {state.rate / 1000:g} kHz")
-            if state.eq_off:
-                named.append(f"{CONF_EQ_MODE} off ({CONF_ALWAYS_ON} filters only)")
-            message = (
-                f"{channel} channel peak gain is +{peak_db:.1f} dB at {frequency:.0f} Hz after biquad {position} "
-                f"({entry_label(key, number, entry)}){', with ' if named else ''}{' and '.join(named)}, above the "
-                f"DSP's +{PEAK_LIMIT_DB:.0f} dB headroom; lower a boost on this channel"
-            )
-            if any(is_typed(item) for _, _, item in chain):
-                raise cv.Invalid(message, [CONF_DSP_FILTERS, key, number - 1])
-            _LOGGER.warning("%s: %s: %s", config[CONF_ID], CONF_DSP_FILTERS, message)
+def _check_headroom(channel: str, filters: list[DspFilter]) -> None:
+    """The level after each biquad of the channel must stay within the DSP's headroom, in each of its states"""
+    for state in _peak_states(filters):
+        # 0.1 dB for the search's grid
+        if state.most_db <= HEADROOM_DB - 0.1:
+            continue
+        peak_db, peak_hz, bq_number = chain_peak(state.sections, state.rate)
+        # Rounded as in the message, so one filter can use all of the headroom
+        if round(peak_db, 1) <= HEADROOM_DB:
+            continue
+        peak_filter = filters[bq_number - 1]
+        state_texts = list(state.presets)
+        if state.rate != DESIGN_SAMPLE_RATE:
+            state_texts.append(f"the DSP at {state.rate / 1000:g} kHz")
+        if state.eq_off:
+            state_texts.append(f"{CONF_EQ_MODE} off ({CONF_ALWAYS_ON} filters only)")
+        state_text = f", with {' and '.join(state_texts)}" if state_texts else ""
+        raise cv.Invalid(
+            f"{channel} channel peak gain is +{peak_db:.1f} dB at {peak_hz:.0f} Hz after biquad {bq_number} "
+            f"({peak_filter.name}){state_text}, above the DSP's +{HEADROOM_DB:.0f} dB headroom; lower a gain level on "
+            "this channel",
+            [CONF_DSP_FILTERS, peak_filter.list_key, peak_filter.position - 1],
+        )
 
 
 def eq_peak_gains_db(config: ConfigType) -> list[float]:
     """Each output channel's highest peak gain, at least 0 dB, over the states of its fixed filters"""
     return [
-        max(state.most_db for state in _peak_states(chain))
-        for chain in dsp_chains(config).values()
+        max(state.most_db for state in _peak_states(filters))
+        for filters in channel_filters(config).values()
     ]
 
 
@@ -711,6 +659,13 @@ def _validate_config(config: ConfigType) -> ConfigType:
             CONF_ENABLE_PIN,
             CONF_IGNORE_ENABLE_PIN_WARNING,
         )
+    if any(
+        is_typed(entry)
+        for entries in dsp_filter_lists(config).values()
+        for entry in entries
+    ):
+        with cv.prepend_path([CONF_DSP_FILTERS]):
+            validate_typed_filter_framework(config)
     validate_dsp_filters(config)
     return config
 
@@ -862,7 +817,8 @@ def _final_validate(config: ConfigType) -> None:
         )
     check_controls(config)
     _check_actions(config)
-    check_peak_gain(config)
+    for channel, filters in channel_filters(config).items():
+        _check_headroom(channel, filters)
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
@@ -890,21 +846,6 @@ for _name, _call in (
     )
 
 
-def _log_dsp_order(config: ConfigType) -> None:
-    """Each channel's biquads in DSP order, for the build log"""
-    for channel, chain in dsp_chains(config).items():
-        if chain:
-            _LOGGER.info(
-                "%s: %s channel biquads: %s",
-                config[CONF_ID],
-                channel,
-                ", ".join(
-                    f"{position} {entry_label(key, number, entry)}"
-                    for position, (key, number, entry) in enumerate(chain, 1)
-                ),
-            )
-
-
 async def to_code(config: ConfigType) -> None:
     model = MODELS[config[CONF_MODEL]]
     cg.add_define(f"USE_TAS58XX_{config[CONF_MODEL].upper()}")
@@ -920,46 +861,65 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_volume_max_db(config[CONF_VOLUME_MAX_DB]))
     await cg.add_pin(var.set_enable_pin, config.get(CONF_ENABLE_PIN))
 
-    entries = dsp_entries(config)
-    if not entries:
+    if not (filters := dsp_filters(config)):
         return
     cg.add_define("USE_TAS58XX_DSP_FILTERS")
-    pbtl = config[CONF_DAC_MODE] == "pbtl"
-    bqs = raw_biquad_bqs([entry for _, _, entry in entries], pbtl)
-    typed, rows = [], []
-    raw_bqs, always_on_bqs, ignored_bqs = [], [], []
-    for (key, _, entry), (left_bq, right_bq) in zip(entries, bqs, strict=True):
-        if ignores_protection(key, entry):
-            ignored_bqs.append((left_bq, right_bq))
-        if is_typed(entry):
-            typed.append((key, entry, left_bq, right_bq))
+    channels = channel_filters(config)
+    # DSP biquads used per channel, and how many are always on
+    always_on_count = sum(
+        f.always_on
+        for channel_filter_list in channels.values()
+        for f in channel_filter_list
+    )
+    cg.add(var.set_biquad_counts(*map(len, channels.values()), always_on_count))
+    raw_rows = []
+    typed_filters = []
+    for dsp_filter in filters:
+        # The left and right DSP biquad of the filter
+        bq = [
+            channel_filter_list.index(dsp_filter)
+            if dsp_filter in channel_filter_list
+            else NO_BQ
+            for channel_filter_list in channels.values()
+        ]
+        if dsp_filter.is_typed:
+            typed_filters.append((dsp_filter.list_key, dsp_filter.entry, *bq))
             continue
-        raw_bqs.append((left_bq, right_bq))
-        if key == CONF_ALWAYS_ON:
-            always_on_bqs.append((left_bq, right_bq))
-        words = cg.ArrayInitializer(
-            *(cg.RawExpression(f"0x{word:08X}") for word in raw_biquad_words(entry))
-        )
-        rows.append(
+        words = raw_biquad_words(dsp_filter.entry)
+        raw_rows.append(
             cg.StructInitializer(
                 RawBiquad,
-                ("words", words),
-                ("bq", cg.ArrayInitializer(left_bq, right_bq)),
-                ("always_on", key == CONF_ALWAYS_ON),
+                (
+                    "words",
+                    cg.ArrayInitializer(
+                        *(cg.RawExpression(f"0x{word:08X}") for word in words)
+                    ),
+                ),
+                ("bq", cg.ArrayInitializer(*bq)),
+                ("always_on", dsp_filter.always_on),
             )
         )
-    if rows:
+    if raw_rows:
         table_id = cg.unique_global_id(f"{config[CONF_ID].id}_raw_biquads", RawBiquad)
-        table = cg.static_const_array(table_id, cg.ArrayInitializer(*rows))
+        table = cg.static_const_array(table_id, cg.ArrayInitializer(*raw_rows))
         cg.add(var.set_raw_biquads(table))
-    # DSP biquads used by raw biquads per channel, and how many are always on
-    cg.add(
-        var.set_raw_biquad_counts(
-            *raw_biquad_counts(raw_bqs), sum(raw_biquad_counts(always_on_bqs))
-        )
-    )
-    if ignored_bqs:
-        cg.add(var.set_ignored_protection_counts(*raw_biquad_counts(ignored_bqs)))
-    if typed:
-        typed_filters_to_code(config, var, typed)
-        _log_dsp_order(config)
+    ignored = [
+        sum(ignores_protection(f.list_key, f.entry) for f in channel_filter_list)
+        for channel_filter_list in channels.values()
+    ]
+    if any(ignored):
+        cg.add(var.set_ignored_protection_counts(*ignored))
+    if typed_filters:
+        add_typed_filters(config, var, typed_filters)
+        # Typed filters are sorted, so show which biquad runs which filter
+        for channel, channel_filter_list in channels.items():
+            if channel_filter_list:
+                _LOGGER.info(
+                    "%s: %s channel: %s",
+                    config[CONF_ID],
+                    channel,
+                    ", ".join(
+                        f"BQ{bq_number} {f.name}"
+                        for bq_number, f in enumerate(channel_filter_list, 1)
+                    ),
+                )

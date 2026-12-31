@@ -33,7 +33,7 @@ from esphome.helpers import fnv1a_32bit_hash
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType
 
-from . import DOMAIN
+from . import DOMAIN, tas58xx_ns
 from .filter_schema import (
     ALIGNMENT_ENUM,
     BIQUAD_VALUE_NAMES,
@@ -70,7 +70,6 @@ from .filter_schema import (
     message_prefix,
     preset_names,
     raw_biquad_words,
-    tas58xx_ns,
     typed_filter_sections,
     typed_filters_by_id,
     types_without_flat,

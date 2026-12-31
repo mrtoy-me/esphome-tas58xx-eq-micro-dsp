@@ -6,9 +6,9 @@ the name `tas58xx`.
 
 The current plan is to submit 12 pull requests (PRs) that introduce these features into the tas58xx core component. This
 will take some time and is not guaranteed to succeed. Two of them have been submitted so far:
-[PR 23804](https://github.com/esphome/esphome/pull/23804) adds the raw biquads, and
-[PR 24042](https://github.com/esphome/esphome/pull/24042) adds the EQ switch. This tas58xx EQ component already
-incorporates all of the planned EQ features (all 12 PRs).
+[PR 23804](https://github.com/esphome/esphome/pull/23804) adds the raw biquads and is merged, and
+[PR 24042](https://github.com/esphome/esphome/pull/24042) adds the EQ switch and is in review. This tas58xx EQ component
+already incorporates all of the planned EQ features (all 12 PRs).
 
 The tas58xx EQ component is a **beta**. It needs the `dev` version of ESPHome, and its options can still change.
 
@@ -35,9 +35,10 @@ Component Registry.
 
 ## Using it
 
-The tas58xx EQ component runs on an ESP32 with the ESP-IDF framework. It needs a change to ESPHome that passes the
-sample rate of the audio to the audio DAC ([esphome PR 24720](https://github.com/esphome/esphome/pull/24720)). Until
-that change is part of ESPHome, the second entry of `external_components` adds it:
+The tas58xx EQ component runs on an ESP32 with the ESP-IDF framework, version 5.5.4 or newer. It needs a change to
+ESPHome that passes the sample rate of the audio to the audio DAC ([esphome PR
+24720](https://github.com/esphome/esphome/pull/24720)). Until that change is part of ESPHome, the second entry of
+`external_components` adds it:
 
 ```yaml
 external_components:
@@ -54,10 +55,21 @@ audio_dac:
     dsp_filters:
       always_on:
         - filter_type: equalizer
+          channel: both
           frequency: 100Hz
           gain: -3dB
           q_factor: 1
 ```
+
+## Changes
+
+31 December 2026, compared with the version of 28 December 2026:
+
+- A channel whose level goes above +24 dB fails validation, also with raw biquads only; before, raw biquads only gave a
+  warning. Such a configuration could clip. Lower a gain level on that channel.
+- The component runs on ESP-IDF 5.5.4 or newer; before, it needed 6.1. It uses micro-dsp 0.4.1.
+- The headroom check also finds the peak of very narrow raw biquads.
+- The config dump has one entry for all DSP filters, and the build log names each biquad `BQ1`, `BQ2` and so on.
 
 ## Documentation
 
@@ -71,11 +83,11 @@ audio_dac:
 
 | DAC | Test |
 |---|---|
-| TAS5805M | Every filter type was run at 48 kHz and 44.1 kHz. The two-way active speaker example was run at 48 kHz, with its controls, its reset and its saved settings |
+| TAS5805M | Every filter type was run at 48 kHz with this version, and at 44.1 kHz with an earlier one. The two-way active speaker example was run at 48 kHz, with its controls, its reset and its saved settings |
 | TAS5825M | Six sets of filters were measured with a microphone at 48 kHz. The measured response was within 0.3 dB of the calculated response |
 
 The examples are compiled for all four boards but have not been tested on actual hardware, except the two-way active
-speaker example, which was run on a Louder Rover (TAS5805M) with the Louder-ESP32 board file.
+speaker example, which was run on a board with an ESP32 and a TAS5805M DAC, with the Louder-ESP32 board file.
 
 ## Reporting a test
 

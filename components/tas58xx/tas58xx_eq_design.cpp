@@ -33,11 +33,13 @@ bool design_words(double sample_rate, EqFormula formula, double frequency, doubl
     return designed.ok && pack_words(designed.biquad, words);
   }
 #endif
+#ifdef USE_TAS58XX_EQ_ALL_PASS_1_BY_DELAY
   if (formula == EqFormula::EQ_FORMULA_ALL_PASS_1_BY_DELAY) {
     // The corner whose phase at this rate is that of the delay at 0 Hz
     frequency = micro_dsp::all_pass_frequency_from_delay(sample_rate, frequency * 1e-6);
     formula = EqFormula::EQ_FORMULA_ALL_PASS_1;
   }
+#endif
   micro_dsp::FilterSettings settings;
   settings.gain_db = gain_db;
   settings.ripple_db = CHEBYSHEV_RIPPLE_DB;

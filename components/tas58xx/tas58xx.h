@@ -155,19 +155,22 @@ struct ModelInfo {
 #ifdef USE_TAS58XX_DSP_FILTERS
 /// Biquads per channel in the EQ; same as BIQUADS_PER_CHANNEL in audio_dac.py
 static constexpr uint8_t TAS58XX_BIQUADS_PER_CHANNEL = 15;
-/// Raw biquad BQ number for a channel the biquad does not apply to; same as NO_BQ in audio_dac.py
+/// BQ number of a filter for a channel it does not apply to; same as NO_BQ in audio_dac.py
 static constexpr uint8_t NO_BQ = 0xFF;
 
+/// b0 b1 b2 a1 a2 as the DSP holds them
+using BiquadWords = std::array<uint32_t, 5>;
+
 struct RawBiquad {
-  std::array<uint32_t, 5> words;
+  BiquadWords words;
   std::array<uint8_t, 2> bq;  // BQ number per channel (0-14 for BQ1-BQ15), NO_BQ where it does not apply
   bool always_on;             // false: the EQ mode switch turns it off
 };
 
-/// One DSP biquad: a raw biquad, or a typed filter's row with its designed words
-struct EqBiquad {
-  const std::array<uint32_t, 5> &words;
-  const std::array<uint8_t, 2> &bq;
+/// One entry of dsp_filters: a raw biquad or a typed filter's row, with its words
+struct DspFilter {
+  const BiquadWords &words;
+  std::array<uint8_t, 2> bq;
   bool always_on;
 };
 #endif
@@ -310,7 +313,7 @@ struct AdjustableChange {
   uint32_t filters{0};   // AdjustableFilter::bit_ of each
   uint16_t settings{0};  // bit per AdjustableSetting that changes
   AdjustableValues values{};
-  std::span<const eq_design::BiquadWords> words{};  // not empty: one per biquad of its one filter, no settings
+  std::span<const BiquadWords> words{};  // not empty: one per biquad of its one filter, no settings
 };
 
 /// A typed filter with controls: the settings in use and the lists it chooses from, on one or two rows of the typed
@@ -457,16 +460,16 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   /// Codegen only: the raw biquads, a table in flash
   void set_raw_biquads(std::span<const RawBiquad> biquads) { this->raw_biquads_ = biquads; }
   /// Codegen only: DSP biquads used on each channel, and how many of them are always on
-  void set_raw_biquad_counts(uint8_t left, uint8_t right, [[maybe_unused]] uint8_t always_on) {
-    this->raw_biquads_left_ = left;
-    this->raw_biquads_right_ = right;
+  void set_biquad_counts(uint8_t left, uint8_t right, [[maybe_unused]] uint8_t always_on) {
+    this->biquads_left_ = left;
+    this->biquads_right_ = right;
 #ifdef USE_TAS58XX_EQ_MODE
-    this->raw_biquads_always_on_ = always_on;
+    this->biquads_always_on_ = always_on;
 #endif
   }
 #ifdef USE_TAS58XX_TYPED_FILTERS
   /// Codegen only: the typed filters, a table in flash, and storage for the words setup() designs, one per row
-  void set_typed_filters(const TypedFilter *filters, std::span<eq_design::BiquadWords> storage) {
+  void set_typed_filters(const TypedFilter *filters, std::span<BiquadWords> storage) {
     this->typed_filters_ = {filters, storage.size()};
     this->typed_words_.init(storage);
   }
@@ -661,11 +664,8 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   }
   /// The EQ control bytes for the current EQ mode
   const uint8_t *eq_control_bytes_() const;
-  /// DSP biquads: the raw biquads, then the typed filters' rows, each channel's in DSP order
-  size_t eq_biquad_count_() const;
-  EqBiquad eq_biquad_(size_t index) const;
-  /// A biquad's words for current EQ mode: its own, or flat when the EQ mode switch has turned it off
-  const std::array<uint32_t, 5> &eq_biquad_words_(const EqBiquad &biquad) const;
+  /// A DSP filter's words for current EQ mode: its own, or flat when the EQ mode switch has turned it off
+  const BiquadWords &dsp_filter_words_(const DspFilter &filter) const;
   /// Write next pending EQ item (the EQ control, or up to 5 biquads of one channel); false if the write failed
   bool write_next_eq_item_();
   /// Page and register of a biquad: channel TAS58XX_CHANNEL_LEFT or _RIGHT; BQ 0-14
@@ -687,16 +687,13 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   uint32_t dsp_rate_() const;
   /// Once: biquads designed for 96 kHz are in use with the DSP at 88.2 kHz
   void warn_raw_at_88k_();
-  // DSP biquads written on each channel, raw biquads and typed filters
-  uint8_t eq_biquads_left_() const;
-  uint8_t eq_biquads_right_() const;
-#ifdef USE_TAS58XX_EQ_MODE
-  uint8_t eq_biquads_always_on_() const;
-#endif
+  /// The DSP filters in DSP order: raw biquads, then the rows of the typed filters
+  size_t dsp_filter_count_() const;
+  DspFilter dsp_filter_(size_t index) const;
 #ifdef USE_TAS58XX_TYPED_FILTERS
-  /// Design every typed filter at the DSP rate into its words, flat where it fails (logged); after boot each is marked
-  /// pending. False if a protective filter failed
-  bool design_typed_filters_(bool boot);
+  /// Calculate the words of every typed filter at the DSP rate, flat where that fails (logged); after boot each is
+  /// marked pending. False if a protective filter failed
+  bool calculate_all_filter_words_(bool boot);
   /// A change of DSP rate family: design the typed filters again and write them under the mute
   void redesign_typed_filters_();
 #endif
@@ -716,10 +713,10 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   /// One biquad of an adjustable filter designed at the DSP rate with these settings, flat after its alignment's last
   /// section; false, and flat, if that fails
   bool design_section_(const AdjustableFilter &filter, const AdjustableValues &values, uint8_t section,
-                       eq_design::BiquadWords &words) const;
+                       BiquadWords &words) const;
   /// One biquad of a changed filter: as design_section_(), or the words of the change
   bool design_change_(const AdjustableFilter &filter, const AdjustableChange &change, uint8_t section,
-                      eq_design::BiquadWords &words) const;
+                      BiquadWords &words) const;
   /// False when a change gives a filter the biquads it has already
   bool changes_words_(const AdjustableFilter &filter, const AdjustableChange &change) const;
   /// The filter that holds a typed filter table row, nullptr for a fixed filter's
@@ -727,7 +724,7 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   /// False while the EQ switch has its biquads flat: set_eq_mode() writes their words
   bool adjustable_written_(const AdjustableFilter &filter) const;
   /// One of its biquads takes these words, pending where they are written
-  void store_adjustable_(const AdjustableFilter &filter, uint8_t section, const eq_design::BiquadWords &words);
+  void store_adjustable_(const AdjustableFilter &filter, uint8_t section, const BiquadWords &words);
   /// Its biquads designed again with the settings in use, flat if that fails (a fault in the design code only); words
   /// set as they are stay
   void redesign_adjustable_(const AdjustableFilter &filter);
@@ -757,11 +754,10 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
 #endif
 
   std::span<const RawBiquad> raw_biquads_;
-  std::array<uint32_t, 2> biquads_to_write_{};  // Per channel, one bit for each DSP biquad, by its eq_biquad_() index
+  std::array<uint32_t, 2> biquads_to_write_{};  // Per channel, one bit for each DSP filter, by its dsp_filter_() index
 #ifdef USE_TAS58XX_TYPED_FILTERS
   std::span<const TypedFilter> typed_filters_;
-  StaticFixedVector<eq_design::BiquadWords> typed_words_;  // By row of typed_filters_, designed at the DSP rate
-  uint32_t typed_skipped_{0};  // Bit per typed filter: a tone filter that could not be designed, written flat
+  StaticFixedVector<BiquadWords> typed_words_;  // By row of typed_filters_, designed at the DSP rate
 #endif
 #ifdef USE_TAS58XX_ADJUSTABLE_FILTERS
   StaticFixedVector<AdjustableFilter> adjustable_filters_;
@@ -809,8 +805,8 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   bool mixer_written_{false};  // False while mixer write is pending
 #ifdef USE_TAS58XX_DSP_FILTERS
   HighFrequencyLoopRequester high_freq_;  // Fast loop while EQ items are pending
-  uint8_t raw_biquads_left_{0};           // DSP biquads used per channel, from codegen
-  uint8_t raw_biquads_right_{0};
+  uint8_t biquads_left_{0};               // DSP biquads used per channel, from codegen
+  uint8_t biquads_right_{0};
   bool eq_control_written_{false};
   bool eq_force_mute_{false};     // Output muted until every EQ write has succeeded
   bool eq_failed_{false};         // An EQ write failed: its warning stays until the EQ is written
@@ -818,17 +814,15 @@ class TAS58xx : public audio_dac::AudioDac, public PollingComponent, public i2c:
   bool dsp_88k_{false};           // DSP at 88.2 kHz (44.1 kHz family input), else at 96 kHz
   bool dsp_88k_warned_{false};    // The raw biquad warning at 88.2 kHz was logged
 #ifdef USE_TAS58XX_TYPED_FILTERS
-  uint8_t typed_left_{0};  // DSP biquads used per channel by typed filters
-  uint8_t typed_right_{0};
-  uint8_t typed_always_on_{0};           // and how many of them are always on
+  uint8_t typed_filters_failed_{0};      // Filters that could not be calculated, written flat
   bool typed_protective_failed_{false};  // A protective filter could not be designed at this rate: output muted
 #endif
 #ifdef USE_TAS58XX_EQ_HOLD
   bool eq_ramp_wait_{false};  // Mute ramp wait active
 #endif
 #ifdef USE_TAS58XX_EQ_MODE
-  bool eq_on_{true};                  // EQ mode switch state; on at every boot
-  uint8_t raw_biquads_always_on_{0};  // 0: EQ off bypasses the EQ instead of writing flat biquads
+  bool eq_on_{true};              // EQ mode switch state; on at every boot
+  uint8_t biquads_always_on_{0};  // 0: EQ off bypasses the EQ instead of writing flat biquads
   uint8_t ignored_protection_left_{0};
   uint8_t ignored_protection_right_{0};
 #endif

@@ -1,7 +1,10 @@
+import esphome.codegen as cg
 from esphome.config_helpers import filter_source_files_from_defines
 
 CODEOWNERS = ["@mrtoy-me", "@remcom"]
 DOMAIN = "tas58xx"
+
+tas58xx_ns = cg.esphome_ns.namespace("tas58xx")
 
 FILTER_SOURCE_FILES = filter_source_files_from_defines(
     {

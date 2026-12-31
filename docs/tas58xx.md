@@ -137,8 +137,8 @@ Configuration variables for each entry:
 
 - **coefficients** (*Optional*, list of 5 floats): b0, b1, b2, a1 and a2, normalized so that a0 is 1, with a1 and a2
   in the TI sign convention (negative of the textbook form). Each value must be between `-16` and `16`.
-- **words** (*Optional*, list of 5 integers): The five 32-bit words in 5.27 fixed point as the TI tuning software
-  exports them, written unchanged.
+- **words** (*Optional*, list of 5 integers): The five 32-bit words in 5.27 fixed point as the manufacturer's tuning
+  software exports them, written unchanged.
 - **channel** (*Optional*, enum): The channel the filter applies to: `left`, `right` or `both`. Defaults to `both`.
   A filter that boosts any frequency (by more than `0.1dB`) must set `channel`, otherwise validation fails: a boost
   meant for one speaker could damage another. Write `both` when the boost is meant for every speaker.
@@ -164,10 +164,10 @@ Raw biquads take the first biquads of each channel, in the order listed, `always
 [typed filters](#typed-filters) follow them. Each channel holds up to 15, raw biquads and typed filters together. With
 `dac_mode: pbtl` only the left channel is output: `both` only applies to the left channel and `right` fails validation.
 
-The DSP has +24 dB of headroom. At build, the level of each channel is worked out from 5 Hz to 48 kHz along its
-biquads: at the input and after every biquad, in order. A channel of raw biquads only whose level goes above +24 dB
-gives a warning that names the level, its frequency and the biquad after which it is reached; with a typed filter on
-the channel, validation fails instead. Lower a boost on that channel, or add a cut before the boost.
+The DSP has +24 dB of headroom, and a level above it clips. The level is checked after each biquad is applied to a
+channel, at both DSP rates and with the EQ mode switch ON and OFF. A level above +24 dB fails validation, and the
+message names the frequency and the biquad where the highest level is reached. Lower a gain level on that channel to
+correct it.
 
 The filters are written when audio first starts, after the mixer and the [channel volumes](#channel-volume). Until every
 filter has been written the amplifier is muted, so the speakers never play without their filters. An unmute before then
@@ -198,12 +198,12 @@ audio_dac:
 
 | `filter_type` | Filter | `q_factor` |
 |---|---|---|
-| `equalizer` | A boost or cut around `frequency`, as the Equalizer filter of the TI tuning software; its width set by `q_factor` or `bandwidth` | `0.1` to `20`, default `2.144908` |
+| `equalizer` | A boost or cut around `frequency`, as the Equalizer filter of the manufacturer's tuning software; its width set by `q_factor` or `bandwidth` | `0.1` to `20`, default `2.144908` |
 | `peaking` | A boost or cut around `frequency`, as the peaking EQ of the Audio EQ Cookbook | `0.1` to `20`, default `2.144908` |
 | `low_shelf` | A boost or cut below `frequency` | `0.1` to `10`, default `0.707` |
 | `high_shelf` | A boost or cut above `frequency` | `0.1` to `10`, default `0.707` |
-| `bass_shelf` | A boost or cut below `frequency`, as the bass shelf of the TI tuning software: up to 6 dB `frequency` is the half gain point, beyond it the point 3 dB short of the full gain | not used |
-| `treble_shelf` | A boost or cut above `frequency`, as the treble shelf of the TI tuning software, `frequency` as on `bass_shelf` | not used |
+| `bass_shelf` | A boost or cut below `frequency`, as the bass shelf of the manufacturer's tuning software: up to 6 dB `frequency` is the half gain point, beyond it the point 3 dB short of the full gain | not used |
+| `treble_shelf` | A boost or cut above `frequency`, as the treble shelf of the manufacturer's tuning software, `frequency` as on `bass_shelf` | not used |
 | `low_pass` | Second order low pass set by `q_factor`; at `0.5` the filter of a second order Linkwitz-Riley crossover. Or a low pass of an `alignment` | `0.5` to `2`, default `0.707` |
 | `high_pass` | Second order high pass set by `q_factor`; at `0.5` the filter of a second order Linkwitz-Riley crossover. Or a high pass of an `alignment` | `0.5` to `2`, default `0.707` |
 | `notch` | Removes a narrow band around `frequency`, for example mains hum | `0.3` to `20`, required |
@@ -214,7 +214,7 @@ audio_dac:
 | `linkwitz_transform` | Makes a sealed box with resonance `frequency` and `q_factor` act as one with `target_frequency` and `target_q_factor`, to extend its bass (see [Linkwitz Transform](#linkwitz-transform)) | `0.3` to `2`, required: the box's Q |
 
 `low_pass` and `high_pass` take an `alignment` instead of a `q_factor`: the filter family and its order, each the filter
-of that name in the TI tuning software:
+of that name in the manufacturer's tuning software:
 
 | `alignment` | Filter |
 |---|---|
@@ -249,8 +249,8 @@ Configuration variables for each entry:
 - **alignment** (*Optional*, enum): `low_pass` and `high_pass` only, instead of `q_factor`: the filter family and
   order, from the table above.
 - **bandwidth** (*Optional*, frequency): `equalizer` only, instead of `q_factor`: the width in Hz, as the Equalizer
-  (Bandwidth) filter of the TI tuning software, which is `equalizer` with Q = `frequency` / `bandwidth`. Range:
-  `frequency` / 20 to `frequency` / 0.3.
+  (Bandwidth) filter of the manufacturer's tuning software, which is `equalizer` with Q = `frequency` / `bandwidth`.
+  Range: `frequency` / 20 to `frequency` / 0.3.
 - **delay** (*Optional*, [Time](https://esphome.io/guides/configuration-types/#time)): `all_pass_first_order` only,
   instead of `frequency`: the delay at low frequencies. Range: `16us` to `1ms`.
 - **distance** (*Optional*, distance): `all_pass_first_order` only, instead of `frequency`: the distance sound travels
@@ -282,11 +282,10 @@ Typed filters follow the raw biquads of their channel. They are sorted by the hi
 lowest first, so cuts come before boosts and a filter that never boosts, such as a `notch` or an all pass, counts as
 0 dB; filters with the same highest gain keep the order listed, `always_on` first. The build log shows the order of
 each channel, for example
-`amp: left channel biquads: 1 always_on raw biquad 1, 2 while_eq_on peaking 120 Hz, 3 always_on low_pass 2000 Hz`.
+`amp: left channel: BQ1 always_on raw biquad 1, BQ2 while_eq_on peaking 120 Hz, BQ3 always_on low_pass 2000 Hz`.
 
-On a channel with a typed filter, a level above +24 dB along its biquads fails validation. The level is checked with
-every filter on and with the EQ off (the `always_on` filters only), with the DSP at 96 kHz and at 88.2 kHz; the error
-names the state and rate where the level is reached.
+The +24 dB check of [raw biquads](#raw-biquads) covers the typed filters too. When the highest level is reached only
+with the EQ OFF (the `always_on` filters only) or only with the DSP at 88.2 kHz, the message names that as well.
 
 The DSP runs at 96 kHz with 48 kHz or 96 kHz input and at 88.2 kHz with 44.1 kHz or 88.2 kHz input. Typed filters are
 calculated for 96 kHz at boot, and again for the new rate when the input changes between these two families, so they
@@ -296,12 +295,12 @@ changes.
 Validation keeps every setting within what the DSP holds, so a calculation is expected to succeed. If one fails, the
 boot log names the filter: a `low_pass`, `high_pass` or `band_pass` may protect a speaker, so the component is marked
 failed and the amplifier stays off; any other type is replaced by a flat filter, and the config dump ends its EQ lines
-with a warning (`Typed Filters Skipped`). If a `low_pass`, `high_pass` or `band_pass` cannot be calculated after a
+with a warning (`DSP Filters Skipped`). If a `low_pass`, `high_pass` or `band_pass` cannot be calculated after a
 change of DSP rate, the output stays muted with a warning status until the rate changes back.
 
-The config dump shows the DSP biquads each channel uses: `Raw Biquads` and `Typed Filters`, and with an EQ mode switch
-`Always On` and `Ignored Protection Checks` (the biquads of entries that `ignore_eq_protection_checks` allows in
-`while_eq_on`).
+The config dump shows the DSP biquads each channel uses (`DSP Filters`), raw biquads included. With an EQ mode switch it
+also shows how many of them are `Always On`, and the `Ignored Protection Checks` (the biquads of entries that
+`ignore_eq_protection_checks` allows in `while_eq_on`).
 
 #### All Pass Set by a Delay
 

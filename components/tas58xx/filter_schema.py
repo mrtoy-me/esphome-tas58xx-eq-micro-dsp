@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import math
 
-import esphome.codegen as cg
 from esphome.components.const import CONF_BANDWIDTH
 import esphome.config_validation as cv
 from esphome.const import (
@@ -21,16 +20,17 @@ from esphome.const import (
 from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType
 
+from . import tas58xx_ns
 from .filter_math import (
     COEFFICIENT_LIMIT,
-    FLAT_TERMS,
+    FLAT_SECTION,
+    HEADROOM_DB,
     LOW_PASS_SHAPES,
-    PEAK_LIMIT_DB,
     WORD_MAX,
-    Terms,
+    Section,
     decode_word,
     pack_coefficient,
-    tan2_terms,
+    scaled_section,
 )
 
 CONF_ADJUSTABLE_FILTER_ID = "adjustable_filter_id"
@@ -50,7 +50,6 @@ CONF_TAS58XX_ID = "tas58xx_id"
 CONF_WHILE_EQ_ON = "while_eq_on"
 CONF_WORDS = "words"
 
-tas58xx_ns = cg.esphome_ns.namespace("tas58xx")
 AdjustableFilter = tas58xx_ns.class_("AdjustableFilter")
 PresetFilter = tas58xx_ns.class_("PresetFilter", AdjustableFilter)
 CppFilterType = tas58xx_ns.enum("FilterType", is_class=True)
@@ -59,6 +58,7 @@ CppAlignment = tas58xx_ns.enum("Alignment", is_class=True)
 CHANNEL_LEFT = "left"
 CHANNEL_RIGHT = "right"
 CHANNEL_BOTH = "both"
+CHANNELS = (CHANNEL_LEFT, CHANNEL_RIGHT, CHANNEL_BOTH)
 
 TYPED_FREQUENCY_RANGE = (5.0, 20000.0)
 TYPED_GAIN_MIN_DB = -24.0
@@ -356,13 +356,6 @@ def message_prefix(where: str, entry: ConfigType, name: str | None = None) -> st
     return f"{where}: {name or typed_filter_name(entry)} ({entry.get(CONF_CHANNEL)}): "
 
 
-def entry_label(key: str, number: int, entry: ConfigType) -> str:
-    """An entry as messages name it, with its list"""
-    if is_typed(entry):
-        return f"{key} {typed_filter_name(entry)}"
-    return f"{key} raw biquad {number}"
-
-
 def typed_filter_formula(entry: ConfigType) -> str:
     """The formula a typed filter is designed with (EqFormula EQ_FORMULA_<formula>); flat is a gain of 0 dB"""
     formula = FILTER_TYPES[entry[CONF_FILTER_TYPE]].formula
@@ -424,24 +417,24 @@ def alignment_sections(entry: ConfigType) -> list[ConfigType]:
     ]
 
 
-def typed_filter_terms(entry: ConfigType, rate: float) -> Terms:
+def typed_section(entry: ConfigType, rate: float) -> Section:
     """A typed filter's analog section at a DSP rate: each type is designed as its bilinear transform"""
     if entry[CONF_FILTER_TYPE] == FILTER_FLAT:
-        return FLAT_TERMS
+        return FLAT_SECTION
     formula = typed_filter_formula(entry).removesuffix("_INVERTED")
     gain_db = entry.get(CONF_GAIN, 0.0)
     a = 10 ** (gain_db / 40)
     if formula == "GAIN":
-        return tan2_terms(1.0, (0.0, 0.0, a * a), (0.0, 0.0, 1.0))
+        return scaled_section(1.0, (0.0, 0.0, a * a), (0.0, 0.0, 1.0))
     if formula.startswith("ALL_PASS"):
-        return FLAT_TERMS  # the same level at every frequency
+        return FLAT_SECTION  # the same level at every frequency
     if formula == "LINKWITZ_TRANSFORM":
         # Prewarped at the mean of the two frequencies, as the device designs it
         f0, fp = entry[CONF_FREQUENCY], entry[CONF_TARGET_FREQUENCY]
         t = math.tan(math.pi * (f0 + fp) / 2 / rate)
         x0, xp = (2 * f / (f0 + fp) * t for f in (f0, fp))
         n = (1.0, x0 / entry[CONF_Q_FACTOR], x0 * x0)
-        return tan2_terms(1.0, n, (1.0, xp / entry[CONF_TARGET_Q_FACTOR], xp * xp))
+        return scaled_section(1.0, n, (1.0, xp / entry[CONF_TARGET_Q_FACTOR], xp * xp))
     w0 = 2 * math.pi * entry[CONF_FREQUENCY] / rate
     k = math.tan(w0 / 2)
     low = formula.replace("HIGH", "LOW").replace("TREBLE", "BASS")
@@ -476,7 +469,7 @@ def typed_filter_terms(entry: ConfigType, rate: float) -> Terms:
     # A high pass or shelf is its low one with s replaced by 1 / s
     if formula != low:
         n, d = n[::-1], d[::-1]
-    return tan2_terms(k, n, d)
+    return scaled_section(k, n, d)
 
 
 def raw_biquad_words(entry: ConfigType) -> list[int]:
@@ -503,7 +496,6 @@ def five_values(key: str, validator: Callable) -> Callable:
     return cv.All(cv.ensure_list(validator), length)
 
 
-_CHANNEL = cv.one_of(CHANNEL_LEFT, CHANNEL_RIGHT, CHANNEL_BOTH, lower=True)
 COEFFICIENT_VALUE = cv.float_range(min=-COEFFICIENT_LIMIT, max=COEFFICIENT_LIMIT)
 WORD_VALUE = cv.int_range(min=0, max=WORD_MAX)
 _RAW_BIQUAD_ENTRY = cv.Schema(
@@ -512,11 +504,8 @@ _RAW_BIQUAD_ENTRY = cv.Schema(
             CONF_COEFFICIENTS, COEFFICIENT_VALUE
         ),
         cv.Optional(CONF_WORDS): five_values(CONF_WORDS, WORD_VALUE),
-        cv.Optional(CONF_CHANNEL): _CHANNEL,
+        cv.Optional(CONF_CHANNEL): cv.one_of(*CHANNELS, lower=True),
     }
-)
-RAW_BIQUAD_SCHEMA = cv.All(
-    _RAW_BIQUAD_ENTRY, cv.has_exactly_one_key(CONF_COEFFICIENTS, CONF_WORDS)
 )
 # The EQ mode switch turns the while_eq_on entries off, so a pass filter there needs the override
 _LIST_KEYS = {
@@ -525,10 +514,6 @@ _LIST_KEYS = {
         cv.Optional(CONF_IGNORE_EQ_PROTECTION_CHECKS, default=False): cv.boolean
     },
 }
-WHILE_EQ_ON_SCHEMA = cv.All(
-    _RAW_BIQUAD_ENTRY.extend(_LIST_KEYS[CONF_WHILE_EQ_ON]),
-    cv.has_exactly_one_key(CONF_COEFFICIENTS, CONF_WORDS),
-)
 ALIGNMENT_VALUE = cv.one_of(*ALIGNMENTS, *FOURTH_ORDER_SECTIONS, lower=True)
 
 
@@ -592,7 +577,7 @@ def _typed_filter_schema(name: str, filter_type: FilterType, key: str) -> Callab
     type_keys, controls = _type_keys(filter_type)
     schema = cv.Schema(
         {
-            cv.Required(CONF_CHANNEL): _CHANNEL,
+            cv.Required(CONF_CHANNEL): cv.one_of(*CHANNELS, lower=True),
             cv.Optional(CONF_ID): cv.declare_id(AdjustableFilter),
             **type_keys,
             **_LIST_KEYS[key],
@@ -722,10 +707,10 @@ def _check_typed_filter(
         )
     if CONF_TARGET_FREQUENCY in entry:
         ratio = entry[CONF_FREQUENCY] / entry[CONF_TARGET_FREQUENCY]
-        if (boost_db := 40 * math.log10(ratio)) > PEAK_LIMIT_DB:
+        if (boost_db := 40 * math.log10(ratio)) > HEADROOM_DB:
             raise cv.Invalid(
                 f"{prefix}low frequency boost ({CONF_FREQUENCY} / {CONF_TARGET_FREQUENCY})^2 = {boost_db:.1f} dB is "
-                f"above +{PEAK_LIMIT_DB:.0f} dB; raise {CONF_TARGET_FREQUENCY}",
+                f"above +{HEADROOM_DB:.0f} dB; raise {CONF_TARGET_FREQUENCY}",
                 [CONF_TARGET_FREQUENCY],
             )
 
@@ -859,7 +844,7 @@ def _preset_validator(item_schema: Callable, key: str) -> Callable:
     schema = cv.Schema(
         {
             cv.Required(CONF_ID): cv.declare_id(PresetFilter),
-            cv.Required(CONF_CHANNEL): _CHANNEL,
+            cv.Required(CONF_CHANNEL): cv.one_of(*CHANNELS, lower=True),
             cv.Required(CONF_PRESETS): _preset_list(dict),
             **_LIST_KEYS[key],
         }
@@ -887,7 +872,7 @@ def _preset_validator(item_schema: Callable, key: str) -> Callable:
 
 
 def _every_key(key: str) -> cv.Schema:
-    """Every key an entry can have, for editors: they cannot see which schema _entry_schema() picks"""
+    """Every key an entry can have, for editors: they cannot see which schema _filter_schema() picks"""
     types = {
         name: _type_keys(filter_type) for name, filter_type in FILTER_TYPES.items()
     }
@@ -913,9 +898,13 @@ def _every_key(key: str) -> cv.Schema:
     )
 
 
-def _entry_schema(raw_schema: Callable, key: str) -> Callable:
-    """A raw biquad (coefficients or words), a typed filter (filter_type) or a preset filter (presets); exactly one of
-    the four keys"""
+def _filter_schema(key: str) -> Callable:
+    """An entry of a list: a raw biquad (coefficients or words), a typed filter (filter_type) or a preset filter
+    (presets); exactly one of the four keys"""
+    raw_biquad_schema = cv.All(
+        _RAW_BIQUAD_ENTRY.extend(_LIST_KEYS[key]),
+        cv.has_exactly_one_key(CONF_COEFFICIENTS, CONF_WORDS),
+    )
     # One schema per type: a key the type does not use is an error
     schemas = {
         name: _typed_filter_schema(name, filter_type, key)
@@ -926,7 +915,7 @@ def _entry_schema(raw_schema: Callable, key: str) -> Callable:
         CONF_COEFFICIENTS, CONF_WORDS, CONF_FILTER_TYPE, CONF_PRESETS
     )
     # A preset's filter can be flat too
-    flat = cv.Schema({cv.Required(CONF_CHANNEL): _CHANNEL})
+    flat = cv.Schema({cv.Required(CONF_CHANNEL): cv.one_of(*CHANNELS, lower=True)})
     preset_filter = _preset_validator(
         cv.typed_schema(
             {**schemas, FILTER_FLAT: flat}, key=CONF_FILTER_TYPE, lower=True
@@ -939,7 +928,7 @@ def _entry_schema(raw_schema: Callable, key: str) -> Callable:
         if value is SCHEMA_EXTRACT:
             return _every_key(key)
         if not isinstance(value, dict):
-            return raw_schema(value)
+            return raw_biquad_schema(value)
         if CONF_PRESETS in value:
             return preset_filter(exactly_one(value))
         raw = CONF_COEFFICIENTS in value or CONF_WORDS in value
@@ -951,7 +940,7 @@ def _entry_schema(raw_schema: Callable, key: str) -> Callable:
                 f"{key}: {CONF_CONTROLS} needs {CONF_FILTER_TYPE}", [CONF_CONTROLS]
             )
         if raw and CONF_FILTER_TYPE not in value:
-            return raw_schema(value)
+            return raw_biquad_schema(value)
         if str(value.get(CONF_FILTER_TYPE)).lower() == FILTER_FLAT:
             raise cv.Invalid(
                 f"{key}: {FILTER_FLAT} does nothing as a fixed {CONF_FILTER_TYPE}; list it in {CONF_CONTROLS}: "
@@ -963,13 +952,12 @@ def _entry_schema(raw_schema: Callable, key: str) -> Callable:
     return validator
 
 
+ALWAYS_ON_SCHEMA = _filter_schema(CONF_ALWAYS_ON)
+WHILE_EQ_ON_SCHEMA = _filter_schema(CONF_WHILE_EQ_ON)
+
 DSP_FILTERS_SCHEMA: cv.Schema = cv.Schema(
     {
-        cv.Optional(CONF_ALWAYS_ON): cv.ensure_list(
-            _entry_schema(RAW_BIQUAD_SCHEMA, CONF_ALWAYS_ON)
-        ),
-        cv.Optional(CONF_WHILE_EQ_ON): cv.ensure_list(
-            _entry_schema(WHILE_EQ_ON_SCHEMA, CONF_WHILE_EQ_ON)
-        ),
+        cv.Optional(CONF_ALWAYS_ON): cv.ensure_list(ALWAYS_ON_SCHEMA),
+        cv.Optional(CONF_WHILE_EQ_ON): cv.ensure_list(WHILE_EQ_ON_SCHEMA),
     }
 )

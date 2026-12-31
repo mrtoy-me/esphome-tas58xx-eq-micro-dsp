@@ -47,7 +47,7 @@ static constexpr uint8_t TAS58XX_POWER_STATE = 0x68;
 static constexpr uint8_t TAS58XX_CHAN_FAULT = 0x70;  // GLOBAL_FAULT1, GLOBAL_FAULT2 and OT_WARNING follow
 static constexpr uint8_t TAS58XX_FAULT_REGISTER_COUNT = 4;
 static constexpr uint8_t TAS58XX_GLOBAL_FAULT1 = 0x71;
-static constexpr uint8_t TAS58XX_BQ_WR_ERROR = 0x40;  // GLOBAL_FAULT1: the last biquad write failed
+static constexpr uint8_t TAS58XX_BQ_WR_ERROR = 0x40;  // GLOBAL_FAULT1: a biquad write failed
 static constexpr uint8_t TAS58XX_FAULT_CLEAR = 0x78;
 static constexpr uint8_t TAS58XX_FAULT_CLEAR_ANALOG = 0x80;
 
@@ -64,7 +64,8 @@ static constexpr uint8_t TAS58XX_DSP_PAGE_END = 0x80;
 static constexpr uint8_t TAS58XX_UNKNOWN_BOOK_PAGE = 0xFF;
 
 #if defined(USE_TAS58XX_ADJUSTABLE_FILTERS) || defined(USE_TAS58XX_CHANNEL_VOLUME)
-static constexpr float PEAK_LIMIT_DB = 24.0f;  // the DSP's headroom, as in filter_math.py
+// The DSP's +24 dB headroom, to 0.1 dB as in the build check: rounding puts some +24 dB filters just above 24.0
+static constexpr float PEAK_LIMIT_DB = 24.05f;
 #endif
 #ifdef USE_TAS58XX_CHANNEL_VOLUME
 static constexpr float CHANNEL_VOLUME_0DB = 1 << 23;  // a channel volume of 1.0 as 9.23 fixed point
@@ -82,7 +83,7 @@ static constexpr uint32_t TAS58XX_DSP_RATE_88K = 88200;
 static constexpr uint32_t TAS58XX_DSP_RATE_96K = 96000;
 #ifdef USE_TAS58XX_EQ_HOLD
 // What the TI tuning software writes for All Pass
-static constexpr std::array<uint32_t, 5> FLAT_BIQUAD{0x08000000, 0, 0, 0, 0};
+static constexpr BiquadWords FLAT_BIQUAD{0x08000000, 0, 0, 0, 0};
 // Mute ramp from full volume: 254 steps of one input sample (DIG_VOL_CTRL2 at reset) plus 2 ms; no status when done
 static constexpr uint8_t MUTE_RAMP_48K_MS = 10;    // FS_MON code 0x9: 48 and 44.1 kHz
 static constexpr uint8_t MUTE_RAMP_96K_MS = 5;     // codes 0xB and 0xD: 88.2 to 192 kHz
@@ -172,7 +173,7 @@ void TAS58xx::setup() {
 #ifdef USE_TAS58XX_TYPED_FILTERS
   // A protective filter that cannot be designed (logged): no sound rather than a speaker without its protection.
   // The amplifier is held powered down, or without an enable pin left in its reset state
-  if (!this->design_typed_filters_(true)) {
+  if (!this->calculate_all_filter_words_(true)) {
     setup_output_pin(this->enable_pin_, false);
     this->mark_failed(LOG_STR("Protective filter calculation failed"));
     return;
@@ -395,11 +396,6 @@ bool TAS58xx::read_faults_() {
              this->address_);
   }
   this->logged_faults_ = active;
-#ifdef USE_TAS58XX_DSP_FILTERS
-  // Set during the EQ upload: written again after the clear below
-  if ((fault_registers[TAS58XX_GLOBAL_FAULT1 - TAS58XX_CHAN_FAULT] & TAS58XX_BQ_WR_ERROR) && this->eq_force_mute_)
-    this->mark_eq_pending_();
-#endif
 
 #ifdef USE_BINARY_SENSOR
   PUBLISH_STATE(this->have_fault_binary_sensor_, (active & model.fault_error_mask) != 0);
@@ -509,7 +505,7 @@ void TAS58xx::write_dsp_in_play_() {
 
 #ifdef USE_TAS58XX_DSP_FILTERS
 #ifdef USE_TAS58XX_TYPED_FILTERS
-static bool design_typed_filter(double rate, const TypedFilter &filter, eq_design::BiquadWords &words) {
+static bool calculate_filter_words(double rate, const TypedFilter &filter, BiquadWords &words) {
 #ifdef USE_TAS58XX_EQ_LINKWITZ_TRANSFORM
   if (filter.formula == eq_design::EqFormula::EQ_FORMULA_LINKWITZ_TRANSFORM) {
     return eq_design::linkwitz_transform_words(rate, filter.frequency, filter.q, filter.target_frequency,
@@ -518,24 +514,17 @@ static bool design_typed_filter(double rate, const TypedFilter &filter, eq_desig
 #endif
   return eq_design::design_words(rate, filter.formula, filter.frequency, filter.gain_db, filter.q, words);
 }
-bool TAS58xx::design_typed_filters_(bool boot) {
+bool TAS58xx::calculate_all_filter_words_(bool boot) {
   const double rate = this->dsp_rate_();
   bool protective_ok = true;
-  // A skipped filter keeps its DSP biquads, written flat, so the counts are the same at every rate
-  this->typed_left_ = this->typed_right_ = this->typed_always_on_ = 0;
-  this->typed_skipped_ = 0;
+  this->typed_filters_failed_ = 0;
   for (size_t i = 0; i < this->typed_filters_.size(); i++) {
     const TypedFilter &filter = this->typed_filters_[i];
-    const uint8_t left = filter.bq[TAS58XX_CHANNEL_LEFT] != NO_BQ;
-    const uint8_t right = filter.bq[TAS58XX_CHANNEL_RIGHT] != NO_BQ;
-    this->typed_left_ += left;
-    this->typed_right_ += right;
-    this->typed_always_on_ += filter.always_on ? left + right : 0;
-    std::array<uint32_t, 5> words = FLAT_BIQUAD;
-    char name[48];
+    BiquadWords words = FLAT_BIQUAD;
     bool ok, protective = filter.protective;
 #ifdef USE_TAS58XX_ADJUSTABLE_FILTERS
-    if (const AdjustableFilter *adjustable = this->adjustable_at_(i); adjustable != nullptr) {
+    const AdjustableFilter *adjustable = this->adjustable_at_(i);
+    if (adjustable != nullptr) {
       if (adjustable->words_set_) {
         // Not at boot: the same words at either rate, as a raw biquad
         ok = true;
@@ -545,20 +534,28 @@ bool TAS58xx::design_typed_filters_(bool boot) {
         ok = this->design_section_(*adjustable, adjustable->values_, i - adjustable->row_, words);
       }
       protective = protective && !adjustable->option_().is_flat();
-      buf_append_printf(name, sizeof(name), 0, "%s", adjustable->id_);
     } else
 #endif
     {
-      ok = design_typed_filter(rate, filter, words);
-      // A gain filter (frequency 0 in the table) is logged with its gain, an all pass set by delay with its delay
-      const bool gain = filter.frequency == 0.0f;
-      const bool delay = filter.formula == eq_design::EqFormula::EQ_FORMULA_ALL_PASS_1_BY_DELAY;
-      buf_append_printf(name, sizeof(name), 0, "%s %g %s", filter.name, gain ? filter.gain_db : filter.frequency,
-                        gain    ? LOG_STR_LITERAL("dB")
-                        : delay ? LOG_STR_LITERAL("us")
-                                : LOG_STR_LITERAL("Hz"));
+      ok = calculate_filter_words(rate, filter, words);
     }
     if (!ok) {
+      char buffer[48];
+      const char *name = buffer;
+#ifdef USE_TAS58XX_ADJUSTABLE_FILTERS
+      if (adjustable != nullptr) {
+        name = adjustable->id_;
+      } else
+#endif
+      {
+        // A gain filter (frequency 0 in the table) is logged with its gain, an all pass set by delay with its delay
+        const bool gain = filter.frequency == 0.0f;
+        const bool delay = filter.formula == eq_design::EqFormula::EQ_FORMULA_ALL_PASS_1_BY_DELAY;
+        buf_append_printf(buffer, sizeof(buffer), 0, "%s %g %s", filter.name, gain ? filter.gain_db : filter.frequency,
+                          gain    ? LOG_STR_LITERAL("dB")
+                          : delay ? LOG_STR_LITERAL("us")
+                                  : LOG_STR_LITERAL("Hz"));
+      }
       // Validation leaves only a fault in the design code
       ESP_LOGE(TAG, "[0x%02X] %s: %s (%s): calculation failed; %s", this->address_,
                LOG_STR_ARG(typed_filter_list(filter)), name, LOG_STR_ARG(typed_filter_channel(filter)),
@@ -567,7 +564,7 @@ bool TAS58xx::design_typed_filters_(bool boot) {
                            : LOG_STR_LITERAL("this filter may protect a speaker, so the output stays muted"));
       protective_ok = protective_ok && !protective;
       if (!protective)
-        this->typed_skipped_ |= 1UL << i;
+        this->typed_filters_failed_++;
     }
     if (boot) {
       this->typed_words_.push_back(words);
@@ -580,7 +577,7 @@ bool TAS58xx::design_typed_filters_(bool boot) {
 }
 void TAS58xx::redesign_typed_filters_() {
   // A protective filter that cannot be designed at this rate keeps the output muted, see loop()
-  this->typed_protective_failed_ = !this->design_typed_filters_(false);
+  this->typed_protective_failed_ = !this->calculate_all_filter_words_(false);
 #ifdef USE_TAS58XX_ADJUSTABLE_FILTERS
   const uint32_t restarted = this->reset_filters_over_limit_();
 #ifdef USE_TAS58XX_CHANNEL_VOLUME
@@ -700,7 +697,7 @@ bool AdjustableFilter::apply(const FilterChange &change) {
 bool AdjustableFilter::set_coefficients(std::span<const std::array<float, 5>> coefficients) {
   if (!this->has_biquads_(coefficients.size()))
     return false;
-  std::array<eq_design::BiquadWords, 2> words;  // a 4th order filter's two
+  std::array<BiquadWords, 2> words;  // a 4th order filter's two
   for (size_t i = 0; i < coefficients.size(); i++) {
     for (size_t j = 0; j < coefficients[i].size(); j++) {
       const double value = coefficients[i][j];
@@ -722,7 +719,7 @@ bool AdjustableFilter::has_biquads_(size_t count) const {
     return true;
   char reason[REASON_TEXT_SIZE];
   if (this->is_preset_()) {
-    buf_append_printf(reason, sizeof(reason), 0, "a preset filter only changes its preset");
+    buf_append_str(reason, sizeof(reason), 0, "a preset filter only changes its preset");
   } else {
     buf_append_printf(reason, sizeof(reason), 0, "it needs one set for each of its biquads: %u, not %u",
                       this->sections_, static_cast<unsigned>(count));
@@ -739,7 +736,7 @@ AdjustableValues AdjustableFilter::changed_values_(const AdjustableChange &chang
   return values;
 }
 void AdjustableFilter::format_change_(const AdjustableChange &change, char *text, size_t size) const {
-  size_t at = change.words.empty() ? 0 : buf_append_printf(text, size, 0, "coefficients");
+  size_t at = change.words.empty() ? 0 : buf_append_str(text, size, 0, "coefficients");
   for (uint8_t i = 0; i < ADJUSTABLE_SETTINGS; i++) {
     if (!(change.settings & (1 << i)))
       continue;
@@ -790,7 +787,7 @@ void TAS58xx::log_not_applied_(const AdjustableFilter &filter, const char *chang
            filter.id_, LOG_STR_ARG(typed_filter_channel(row)), change, reason);
 }
 // What a raw biquad may not be, as audio_dac.py checks one at build; nullptr for one that may be used
-static const char *raw_biquad_fault(const eq_design::BiquadWords &words, bool may_pass) {
+static const char *raw_biquad_fault(const BiquadWords &words, bool may_pass) {
   std::array<int64_t, 5> values;
   std::ranges::transform(words, values.begin(), [](uint32_t word) { return static_cast<int32_t>(word); });
   const auto [b0, b1, b2, a1, a2] = values;
@@ -820,12 +817,12 @@ bool TAS58xx::takes_change_(const AdjustableFilter &filter, const AdjustableChan
     if (!(change.settings & (1 << i)) || (!fixed && filter.takes_(setting, change.values[i])))
       continue;
     if (fixed) {
-      buf_append_printf(reason, sizeof(reason), 0, "it is not in the filter's controls:");
+      buf_append_str(reason, sizeof(reason), 0, "it is not in the filter's controls:");
     } else if (setting < ADJUSTABLE_FILTER_TYPE) {
       buf_append_printf(reason, sizeof(reason), 0, "its range is %g to %g", filter.ranges_[i].min,
                         filter.ranges_[i].max);
     } else {
-      buf_append_printf(reason, sizeof(reason), 0, "its list has no such item");
+      buf_append_str(reason, sizeof(reason), 0, "its list has no such item");
     }
     filter.format_setting_(setting, change.values[i], text, sizeof(text));
     this->log_not_applied_(filter, text, reason);
@@ -846,7 +843,7 @@ bool TAS58xx::takes_change_(const AdjustableFilter &filter, const AdjustableChan
     return false;
   }
   for (uint8_t i = 0; i < filter.sections_; i++) {
-    eq_design::BiquadWords words;
+    BiquadWords words;
     if (!this->design_change_(filter, change, i, words)) {
       this->log_not_applied_(filter, text, LOG_STR_LITERAL("calculation failed"));
       return false;
@@ -883,7 +880,7 @@ bool TAS58xx::change_fits_(const AdjustableChange &change, std::array<float, 2> 
                           eq_off ? LOG_STR_LITERAL(" with eq_mode off") : LOG_STR_LITERAL(""),
                           boost_db > 0.0f ? LOG_STR_LITERAL(" with its channel volume") : LOG_STR_LITERAL(""));
       } else {
-        buf_append_printf(reason, sizeof(reason), 0, "peak gain calculation failed");
+        buf_append_str(reason, sizeof(reason), 0, "peak gain calculation failed");
       }
       this->log_not_applied_(*filter, text, reason);
       return false;
@@ -923,7 +920,7 @@ bool TAS58xx::apply_change_(const AdjustableChange &change) {
     if (!(change.filters & filter.bit_))
       continue;
     for (uint8_t i = 0; i < filter.sections_; i++) {
-      eq_design::BiquadWords words;
+      BiquadWords words;
       this->design_change_(filter, change, i, words);  // Succeeded in takes_change_()
       this->store_adjustable_(filter, i, words);
     }
@@ -966,7 +963,7 @@ bool TAS58xx::apply_change_(const AdjustableChange &change) {
   return true;
 }
 bool TAS58xx::design_change_(const AdjustableFilter &filter, const AdjustableChange &change, uint8_t section,
-                             eq_design::BiquadWords &words) const {
+                             BiquadWords &words) const {
   if (change.words.empty())
     return this->design_section_(filter, filter.changed_values_(change), section, words);
   words = change.words[section];
@@ -974,7 +971,7 @@ bool TAS58xx::design_change_(const AdjustableFilter &filter, const AdjustableCha
 }
 bool TAS58xx::changes_words_(const AdjustableFilter &filter, const AdjustableChange &change) const {
   for (uint8_t i = 0; i < filter.sections_; i++) {
-    eq_design::BiquadWords words;
+    BiquadWords words;
     this->design_change_(filter, change, i, words);  // Succeeded in takes_change_()
     if (words != this->typed_words_[filter.row_ + i])
       return true;
@@ -982,7 +979,7 @@ bool TAS58xx::changes_words_(const AdjustableFilter &filter, const AdjustableCha
   return false;
 }
 bool TAS58xx::design_section_(const AdjustableFilter &filter, const AdjustableValues &values, uint8_t section,
-                              eq_design::BiquadWords &words) const {
+                              BiquadWords &words) const {
   // A design that fails leaves the words as they are
   words = FLAT_BIQUAD;
   const FilterOption &option = filter.option_(values);
@@ -994,7 +991,7 @@ bool TAS58xx::design_section_(const AdjustableFilter &filter, const AdjustableVa
     const TypedFilter &row = option.sections[section];
     // A flat biquad is a gain of 0 dB, whose formula is compiled in only for a gain filter
     return (row.formula == eq_design::EqFormula::EQ_FORMULA_GAIN && row.gain_db == 0.0f) ||
-           design_typed_filter(rate, row, words);
+           calculate_filter_words(rate, row, words);
   }
 #endif
   const float gain_db = values[ADJUSTABLE_GAIN];
@@ -1023,10 +1020,10 @@ bool TAS58xx::design_section_(const AdjustableFilter &filter, const AdjustableVa
   return eq_design::design_words(rate, formula, frequency, gain_db, q, words);
 }
 bool TAS58xx::adjustable_written_(const AdjustableFilter &filter) const {
-  const EqBiquad biquad = this->eq_biquad_(this->raw_biquads_.size() + filter.row_);
-  return &this->eq_biquad_words_(biquad) == &biquad.words;
+  const DspFilter dsp_filter = this->dsp_filter_(this->raw_biquads_.size() + filter.row_);
+  return &this->dsp_filter_words_(dsp_filter) == &dsp_filter.words;
 }
-void TAS58xx::store_adjustable_(const AdjustableFilter &filter, uint8_t section, const eq_design::BiquadWords &words) {
+void TAS58xx::store_adjustable_(const AdjustableFilter &filter, uint8_t section, const BiquadWords &words) {
   const size_t row = filter.row_ + section;
   if (this->typed_words_[row] == words)
     return;  // In the DSP or pending already
@@ -1038,7 +1035,7 @@ void TAS58xx::redesign_adjustable_(const AdjustableFilter &filter) {
   if (filter.words_set_)
     return;
   for (uint8_t i = 0; i < filter.sections_; i++) {
-    eq_design::BiquadWords words;
+    BiquadWords words;
     this->design_section_(filter, filter.values_, i, words);  // Flat if it fails
     this->store_adjustable_(filter, i, words);
   }
@@ -1046,12 +1043,12 @@ void TAS58xx::redesign_adjustable_(const AdjustableFilter &filter) {
 bool TAS58xx::channel_peak_db_(uint8_t channel, bool eq_off, const AdjustableChange *change, float &peak_db,
                                float &frequency) const {
   // DSP order; a BQ not used, or turned off by the EQ mode switch, is flat
-  std::array<eq_design::BiquadWords, TAS58XX_BIQUADS_PER_CHANNEL> chain;
+  std::array<BiquadWords, TAS58XX_BIQUADS_PER_CHANNEL> chain;
   chain.fill(FLAT_BIQUAD);
-  for (size_t index = 0; index < this->eq_biquad_count_(); index++) {
-    const EqBiquad biquad = this->eq_biquad_(index);
-    if (biquad.bq[channel] != NO_BQ && (biquad.always_on || !eq_off))
-      chain[biquad.bq[channel]] = biquad.words;
+  for (size_t index = 0; index < this->dsp_filter_count_(); index++) {
+    const DspFilter filter = this->dsp_filter_(index);
+    if (filter.bq[channel] != NO_BQ && (filter.always_on || !eq_off))
+      chain[filter.bq[channel]] = filter.words;
   }
   for (const auto &filter : this->adjustable_filters_) {
     const TypedFilter &row = this->typed_filters_[filter.row_];
@@ -1068,7 +1065,7 @@ bool TAS58xx::channel_peak_db_(uint8_t channel, bool eq_off, const AdjustableCha
 }
 bool TAS58xx::eq_off_differs_() const {
 #ifdef USE_TAS58XX_EQ_MODE
-  return this->eq_biquads_always_on_() != this->eq_biquads_left_() + this->eq_biquads_right_();
+  return this->biquads_always_on_ != this->biquads_left_ + this->biquads_right_;
 #else
   return false;
 #endif
@@ -1151,32 +1148,29 @@ uint32_t TAS58xx::reset_filters_over_limit_() {
 #endif
 #endif
 uint32_t TAS58xx::dsp_rate_() const { return this->dsp_88k_ ? TAS58XX_DSP_RATE_88K : TAS58XX_DSP_RATE_96K; }
-uint8_t TAS58xx::eq_biquads_left_() const {
+
+size_t TAS58xx::dsp_filter_count_() const {
+  size_t count = this->raw_biquads_.size();
 #ifdef USE_TAS58XX_TYPED_FILTERS
-  return this->raw_biquads_left_ + this->typed_left_;
-#else
-  return this->raw_biquads_left_;
+  count += this->typed_words_.size();
 #endif
+  return count;
 }
-uint8_t TAS58xx::eq_biquads_right_() const {
+
+DspFilter TAS58xx::dsp_filter_(size_t index) const {
 #ifdef USE_TAS58XX_TYPED_FILTERS
-  return this->raw_biquads_right_ + this->typed_right_;
-#else
-  return this->raw_biquads_right_;
+  if (index >= this->raw_biquads_.size()) {
+    index -= this->raw_biquads_.size();
+    const TypedFilter &filter = this->typed_filters_[index];
+    return {this->typed_words_[index], filter.bq, filter.always_on};
+  }
 #endif
+  const RawBiquad &biquad = this->raw_biquads_[index];
+  return {biquad.words, biquad.bq, biquad.always_on};
 }
-#ifdef USE_TAS58XX_EQ_MODE
-uint8_t TAS58xx::eq_biquads_always_on_() const {
-#ifdef USE_TAS58XX_TYPED_FILTERS
-  return this->raw_biquads_always_on_ + this->typed_always_on_;
-#else
-  return this->raw_biquads_always_on_;
-#endif
-}
-#endif
 
 void TAS58xx::mark_eq_pending_() {
-  this->eq_force_mute_ = this->eq_biquad_count_() != 0;
+  this->eq_force_mute_ = this->dsp_filter_count_() != 0;
   this->eq_control_written_ = !this->eq_force_mute_;
   this->mark_biquads_pending_(true);
 }
@@ -1192,38 +1186,18 @@ void TAS58xx::mute_for_eq_rewrite_() {
 }
 
 void TAS58xx::mark_biquads_pending_(bool include_always_on) {
-  for (size_t index = 0; index < this->eq_biquad_count_(); index++) {
-    if (include_always_on || !this->eq_biquad_(index).always_on)
+  for (size_t index = 0; index < this->dsp_filter_count_(); index++) {
+    if (include_always_on || !this->dsp_filter_(index).always_on)
       this->mark_biquad_pending_(index);
   }
 }
 
 void TAS58xx::mark_biquad_pending_(size_t index) {
-  const EqBiquad biquad = this->eq_biquad_(index);
+  const DspFilter filter = this->dsp_filter_(index);
   for (const uint8_t channel : {TAS58XX_CHANNEL_LEFT, TAS58XX_CHANNEL_RIGHT}) {
-    if (biquad.bq[channel] != NO_BQ)
+    if (filter.bq[channel] != NO_BQ)
       this->biquads_to_write_[channel] |= uint32_t{1} << index;
   }
-}
-
-size_t TAS58xx::eq_biquad_count_() const {
-#ifdef USE_TAS58XX_TYPED_FILTERS
-  return this->raw_biquads_.size() + this->typed_words_.size();
-#else
-  return this->raw_biquads_.size();
-#endif
-}
-
-EqBiquad TAS58xx::eq_biquad_(size_t index) const {
-#ifdef USE_TAS58XX_TYPED_FILTERS
-  if (index >= this->raw_biquads_.size()) {
-    index -= this->raw_biquads_.size();
-    const TypedFilter &filter = this->typed_filters_[index];
-    return {this->typed_words_[index], filter.bq, filter.always_on};
-  }
-#endif
-  const RawBiquad &biquad = this->raw_biquads_[index];
-  return {biquad.words, biquad.bq, biquad.always_on};
 }
 
 void TAS58xx::restart_eq_write_() {
@@ -1241,19 +1215,19 @@ bool TAS58xx::eq_pending_() const {
 
 const uint8_t *TAS58xx::eq_control_bytes_() const {
 #ifdef USE_TAS58XX_EQ_MODE
-  if (!this->eq_on_ && this->eq_biquads_always_on_() == 0)
+  if (!this->eq_on_ && this->biquads_always_on_ == 0)
     return this->model_->eq_control_bypass;
 #endif
   return this->model_->eq_control_on;
 }
 
-const std::array<uint32_t, 5> &TAS58xx::eq_biquad_words_(const EqBiquad &biquad) const {
+const BiquadWords &TAS58xx::dsp_filter_words_(const DspFilter &filter) const {
 #ifdef USE_TAS58XX_EQ_MODE
-  // When no entry has always on, use EQ Bypass instead
-  if (!this->eq_on_ && !biquad.always_on && this->eq_biquads_always_on_() != 0)
+  // With no filter always on, the EQ is bypassed instead
+  if (!this->eq_on_ && !filter.always_on && this->biquads_always_on_ != 0)
     return FLAT_BIQUAD;
 #endif
-  return biquad.words;
+  return filter.words;
 }
 
 void TAS58xx::biquad_location_(uint8_t channel, uint8_t bq, uint8_t &page, uint8_t &reg) const {
@@ -1269,7 +1243,7 @@ bool TAS58xx::write_biquads_(uint8_t channel, uint8_t first_bq, const uint8_t *b
   this->biquad_location_(channel, first_bq, page, reg);
   if (!this->write_dsp_bytes_(TAS58XX_EQ_BOOK, page, reg, bytes, count * TAS58XX_BIQUAD_BYTES))
     return false;
-  // The DSP can report a failed biquad write that I2C acknowledged
+  // DSP reports a failed biquad write here, not over I2C
   uint8_t global_fault1;
   return this->return_to_book0_page0_() && this->read_byte(TAS58XX_GLOBAL_FAULT1, &global_fault1) &&
          !(global_fault1 & TAS58XX_BQ_WR_ERROR);
@@ -1295,17 +1269,17 @@ bool TAS58xx::write_next_eq_item_() {
     uint8_t *out = bytes;
     uint8_t first_bq = 0;
     uint8_t count = 0;
-    for (size_t index = 0; index < this->eq_biquad_count_(); index++) {
+    for (size_t index = 0; index < this->dsp_filter_count_(); index++) {
       const uint32_t mask = uint32_t{1} << index;
       if (!(pending & mask))
         continue;
-      const EqBiquad biquad = this->eq_biquad_(index);
+      const DspFilter filter = this->dsp_filter_(index);
       if (count == 0)
-        first_bq = biquad.bq[channel];
+        first_bq = filter.bq[channel];
       // One write holds biquads that follow each other in DSP memory
-      if (count == TAS58XX_BIQUADS_PER_WRITE || biquad.bq[channel] != first_bq + count)
+      if (count == TAS58XX_BIQUADS_PER_WRITE || filter.bq[channel] != first_bq + count)
         break;
-      for (const uint32_t word : this->eq_biquad_words_(biquad))
+      for (const uint32_t word : this->dsp_filter_words_(filter))
         out = put_be32(out, word);
       pending &= ~mask;  // A failed write marks every item pending again
       count++;
@@ -1345,7 +1319,7 @@ bool TAS58xx::set_eq_mode(bool on) {
   if (on == this->eq_on_)
     return true;
   // Every DSP biquad is always on: nothing to write, so no mute
-  if (this->eq_biquads_always_on_() == this->eq_biquads_left_() + this->eq_biquads_right_()) {
+  if (this->biquads_always_on_ == this->biquads_left_ + this->biquads_right_) {
     this->eq_on_ = on;
     return true;
   }
@@ -1354,7 +1328,7 @@ bool TAS58xx::set_eq_mode(bool on) {
     return false;
   }
   this->eq_on_ = on;
-  if (this->eq_biquads_always_on_() != 0)
+  if (this->biquads_always_on_ != 0)
     this->mark_biquads_pending_(false);
   ESP_LOGD(TAG, "[0x%02X] EQ %s requested", this->address_, on ? LOG_STR_LITERAL("on") : LOG_STR_LITERAL("off"));
 #ifdef USE_TAS58XX_ADJUSTABLE_FILTERS
@@ -1478,7 +1452,7 @@ void TAS58xx::loop() {
     const char *eq_state = LOG_STR_LITERAL("");
 #endif
     ESP_LOGD(TAG, "[0x%02X] EQ %swritten: %u left, %u right biquads, DSP at %" PRIu32 " Hz", this->address_, eq_state,
-             this->eq_biquads_left_(), this->eq_biquads_right_(), this->dsp_rate_());
+             this->biquads_left_, this->biquads_right_, this->dsp_rate_());
   }
 #ifdef USE_TAS58XX_TYPED_FILTERS
   if (this->typed_protective_failed_) {
@@ -1549,29 +1523,12 @@ void TAS58xx::dump_config() {
                 LOG_STR_ARG(mixer_mode_name(this->mixer_mode_)), this->volume_min_db_, this->volume_max_db_,
                 LOG_STR_ARG(fault_output));
 #ifdef USE_TAS58XX_DSP_FILTERS
-  if (this->eq_biquad_count_() != 0) {
-    if (this->raw_biquads_left_ + this->raw_biquads_right_ > 0) {
-      ESP_LOGCONFIG(TAG, "  Raw Biquads: %u left, %u right", this->raw_biquads_left_, this->raw_biquads_right_);
-    }
-#ifdef USE_TAS58XX_TYPED_FILTERS
-    // Shown less the skipped filters' biquads
-    uint8_t skipped = 0;
-    if (!this->typed_filters_.empty()) {
-      uint8_t left = this->typed_left_;
-      uint8_t right = this->typed_right_;
-      for (size_t i = 0; i < this->typed_filters_.size(); i++) {
-        if (this->typed_skipped_ & (1UL << i)) {
-          left -= this->typed_filters_[i].bq[TAS58XX_CHANNEL_LEFT] != NO_BQ;
-          right -= this->typed_filters_[i].bq[TAS58XX_CHANNEL_RIGHT] != NO_BQ;
-          skipped++;
-        }
-      }
-      ESP_LOGCONFIG(TAG, "  Typed Filters: %u left, %u right", left, right);
-    }
-#endif
+  if (this->dsp_filter_count_() != 0) {
+    ESP_LOGCONFIG(TAG, "  DSP Filters: %u left, %u right biquads", this->biquads_left_, this->biquads_right_);
 #ifdef USE_TAS58XX_EQ_MODE
     if (this->eq_mode_switch_ != nullptr) {
-      ESP_LOGCONFIG(TAG, "    Always On: %u", this->eq_biquads_always_on_());
+      ESP_LOGCONFIG(TAG, "    Always On: %u of %u", this->biquads_always_on_,
+                    this->biquads_left_ + this->biquads_right_);
     }
     if (this->ignored_protection_left_ + this->ignored_protection_right_ > 0) {
       ESP_LOGCONFIG(TAG, "    Ignored Protection Checks: %u left, %u right", this->ignored_protection_left_,
@@ -1580,8 +1537,9 @@ void TAS58xx::dump_config() {
 #endif
     ESP_LOGCONFIG(TAG, "  DSP Rate: %" PRIu32 " Hz", this->dsp_rate_());
 #ifdef USE_TAS58XX_TYPED_FILTERS
-    if (skipped != 0) {
-      ESP_LOGW(TAG, "  Warning: Typed Filters Skipped: %u (calculation failed, see boot log)", skipped);
+    if (this->typed_filters_failed_ != 0) {
+      ESP_LOGW(TAG, "  Warning: DSP Filters Skipped: %u (calculation failed, see boot log)",
+               this->typed_filters_failed_);
     }
 #endif
 #ifdef USE_TAS58XX_ADJUSTABLE_FILTERS

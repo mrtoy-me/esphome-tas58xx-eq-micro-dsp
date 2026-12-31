@@ -23,8 +23,8 @@ each section links to its part of it.
 
 Reference: [Configuration Variables](tas58xx.md#configuration-variables), [Stereo Speakers](tas58xx.md#stereo-speakers)
 
-The tas58xx EQ component runs on an ESP32 with ESP-IDF, and needs the ESPHome `dev` version. It also needs a change to
-ESPHome that passes the sample rate to the audio DAC. Until that change is merged, the second entry of
+The tas58xx EQ component runs on an ESP32 with ESP-IDF 5.5.4 or newer, and needs the ESPHome `dev` version. It also
+needs a change to ESPHome that passes the sample rate to the audio DAC. Until that change is merged, the second entry of
 `external_components` adds it.
 
 This is the base for every example. Change the variant, psram, tas58xx model and all GPIO pins to those of your board,
@@ -121,7 +121,7 @@ audio_dac:
       always_on:
         # b0, b1, b2, a1, a2 with a1 and a2 in the TI sign convention: -4 dB at 63 Hz on both channels
         - coefficients: [0.99980853, -1.99894535, 0.99915382, 1.99894535, -0.99896235]
-        # The same filter as the TI tuning software exports it
+        # The same filter as the manufacturer's tuning software exports it
         - words: [0x07FB2FA0, 0xF00E1A3C, 0x07F6BBBD, 0x0FF1E5C4, 0xF80E14A4]
           channel: left
         # A boost of about 3 dB at 630 Hz
@@ -221,10 +221,10 @@ Both forms mean the same, and one list can hold both. The form varies in the exa
 each: most lists of one or two filters use the long form, and longer lists use the short form. In the short form, a
 value with a substitution is in quotes, for example `frequency: "${crossover_frequency}"`.
 
-A channel with only raw biquads gives a warning. These three pass the signal unchanged in the end, and reach +30 dB
-after the second:
+Raw biquads are checked in the same way. This example is an error too: its three biquads pass the signal unchanged in
+the end, and reach +30 dB after the second:
 
-<!-- warns: 24 dB -->
+<!-- fails: 24 dB -->
 ```yaml
 audio_dac:
   - platform: tas58xx
@@ -297,7 +297,7 @@ audio_dac:
       while_eq_on:
         # A boost or cut around a frequency; a higher Q is narrower
         - {filter_type: peaking, channel: both, frequency: 120Hz, gain: -4dB, q_factor: 1}
-        # The same, with the Q of the TI tuning software's Equalizer filter
+        # The same, with the Q of the manufacturer's tuning software's Equalizer filter
         - {filter_type: equalizer, channel: both, frequency: 3kHz, gain: -2dB, q_factor: 1.4}
         # A boost or cut below, or above, a frequency
         - {filter_type: low_shelf, channel: both, frequency: 100Hz, gain: 3dB}
@@ -403,7 +403,7 @@ audio_dac:
 
 Reference: [Typed Filters](tas58xx.md#typed-filters)
 
-These are the shelves of the TI tuning software. They have no Q.
+These are the shelves of the manufacturer's tuning software. They have no Q.
 
 ```yaml
 audio_dac:

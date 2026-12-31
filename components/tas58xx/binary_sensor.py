@@ -5,8 +5,9 @@ from esphome.const import CONF_MODEL, DEVICE_CLASS_PROBLEM, ENTITY_CATEGORY_DIAG
 import esphome.final_validate as fv
 from esphome.types import ConfigType
 
+from . import tas58xx_ns
 from .audio_dac import DAC_TAS5825M, TAS58xx
-from .filter_schema import CONF_TAS58XX_ID, tas58xx_ns
+from .filter_schema import CONF_TAS58XX_ID
 
 CONF_HAVE_FAULT = "have_fault"
 

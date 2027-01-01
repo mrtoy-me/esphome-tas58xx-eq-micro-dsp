@@ -12,7 +12,7 @@ static constexpr double CHEBYSHEV_RIPPLE_DB = 0.5;
 // Packs a designed biquad into words; false (words unchanged) if it does not fit as designed
 static bool pack_words(const micro_dsp::Biquad &biquad, BiquadWords &words) {
   std::array<uint8_t, micro_dsp::MAX_PACKED_BIQUAD_BYTES> bytes;
-  const micro_dsp::PackResult packed = micro_dsp::pack_biquad(micro_dsp::TI_TAS58XX_EQ_FORMAT, biquad, bytes);
+  const micro_dsp::PackResult packed = micro_dsp::pack_biquad<micro_dsp::TI_TAS58XX_EQ_FORMAT>(biquad, bytes);
   if (!packed.ok || packed.numerator_scale != 1.0)
     return false;
   // 4 bytes big endian per word

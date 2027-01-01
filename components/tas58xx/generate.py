@@ -49,7 +49,7 @@ SettingRange = tas58xx_ns.struct("SettingRange")
 FilterControl = tas58xx_ns.struct("FilterControl")
 EqFormula = tas58xx_ns.namespace("eq_design").enum("EqFormula", is_class=True)
 
-MICRO_DSP_VERSION = "0.4.1"
+MICRO_DSP_VERSION = "0.5.1"
 # The lowest version in the library's idf_component.yml
 validate_typed_filter_framework = require_idf_version(
     cv.Version(5, 5, 4), "A filter with filter_type or presets"
@@ -288,11 +288,10 @@ def _adjustable_filters_to_code(
 
 
 def add_micro_dsp_library(formulas: set[str]) -> None:
-    """Adds the library, built with only the TAS58xx profile and format and the filter types among these formulas"""
+    """Adds the library, built with only the TAS58xx profile and the filter types among these formulas"""
     add_idf_component(name="micro-dsp/micro-dsp", ref=MICRO_DSP_VERSION)
     cg.add_build_flag("-DMICRO_DSP_SELECTED_PROFILES")
     cg.add_build_flag("-DMICRO_DSP_WITH_PROFILE_TI_TAS58XX")
-    cg.add_build_flag("-DMICRO_DSP_WITH_FORMAT_TI_TAS58XX_EQ")
     cg.add_build_flag("-DMICRO_DSP_SELECTED_FILTER_TYPES")
     for formula in sorted(formulas):
         if formula in FUNCTION_FORMULAS:

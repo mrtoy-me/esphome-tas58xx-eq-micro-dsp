@@ -68,7 +68,7 @@ audio_dac:
 - A channel whose level goes above +24 dB fails validation. This now includes a channel with only raw biquads
   (`coefficients` or `words`), which gave a warning before. Such a configuration could clip. Lower a gain level on that
   channel.
-- The component runs on ESP-IDF 5.5.4 or newer; before, it needed 6.1. It uses micro-dsp 0.4.1.
+- The component runs on ESP-IDF 5.5.4 or newer; before, it needed 6.1. It uses micro-dsp 0.5.1.
 - The headroom check also finds the peak of very narrow raw biquads (`coefficients` or `words`).
 - The config dump has one entry for all DSP filters, and the build log names each biquad `BQ1`, `BQ2` and so on.
 
